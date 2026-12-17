@@ -23,15 +23,18 @@ already covered, but the intent stays single-user.
   `claude`, on the subscription. No `ANTHROPIC_API_KEY` is set in the
   environment.
 
-## Patches (planned)
+## Patches
 
 | Patch | Files | Env vars | Unset behaviour |
 |---|---|---|---|
-| Public-origin pin: compare a POST's `Origin` with the public URL when served behind a TLS-terminating proxy | `src/server/desktop-access.ts` | `LH_PUBLIC_ORIGIN` | upstream |
-| Cloudflare Access JWT check on `/api/*` | `src/server/access-jwt.ts` (new), `proxy.ts` | `LH_ACCESS_TEAM_DOMAIN`, `LH_ACCESS_AUD` | upstream |
-| Turn-stream heartbeat, so idle proxies don't cut long silent turns | `src/server/pi/ui-stream.ts` | none | always on |
+| Public-origin pin: also accept a write whose `Origin` equals the public URL, when served behind a TLS-terminating tunnel. Additive, so direct (tailnet) same-origin access keeps working | `src/server/desktop-access.ts` | `LH_PUBLIC_ORIGIN` | upstream |
+| Turn-stream heartbeat: `: ping` SSE comments every 20 s while a turn is silent, so idle proxies don't cut long turns | `src/server/pi/ui-stream.ts` (`piTurnResponse`) | none | always on |
 
-Each patch has its own test file: `tests/personal-*.test.ts`.
+Tests: `tests/personal-origin.test.ts` and `tests/personal-heartbeat.test.ts`.
+
+There is no app-side Cloudflare Access JWT check. Access gates the public
+hostname; direct access over a private network (the tailnet) is accepted
+without login by design.
 
 ## Personal plugins
 

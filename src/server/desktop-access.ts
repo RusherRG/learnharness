@@ -73,7 +73,11 @@ export function browserAPIRefusal(request: Request, env: Record<string, string |
 	if (READ_METHODS.has(request.method.toUpperCase())) return;
 	const site = request.headers.get("sec-fetch-site");
 	const origin = request.headers.get("origin");
-	if ((site !== null && site !== "same-origin") || (origin !== null && origin !== subscriptionRequestOrigin(request))) {
+	// Personal fork: one extra accepted Origin for a TLS-terminating tunnel
+	// (browser Origin https, server sees http). Additive: direct access keeps
+	// the computed same-origin check. Never derived from request headers.
+	const pinned = env.LH_PUBLIC_ORIGIN?.replace(/\/+$/, "");
+	if ((site !== null && site !== "same-origin") || (origin !== null && origin !== subscriptionRequestOrigin(request) && origin !== pinned)) {
 		return "Cross-site requests to the LearnHarness API are not allowed.";
 	}
 }

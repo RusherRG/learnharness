@@ -365,11 +365,38 @@ export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
 	};
 }
 
+/** Personal fork: `: ping` SSE comment frames every `everyMs` while the turn
+ * is quiet, so idle-timeout proxies (Cloudflare Tunnel, ~100 s) don't cut a
+ * long silent turn. The client skips frames without a `data:` line, as
+ * events-stream.ts already relies on. Source events pass through unchanged. */
+function withHeartbeat(source: ReadableStream<Uint8Array>, everyMs: number): ReadableStream<Uint8Array> {
+	const ping = new TextEncoder().encode(": ping\n\n");
+	const reader = source.getReader();
+	let timer: ReturnType<typeof setInterval> | undefined;
+	const stop = () => { if (timer) clearInterval(timer); timer = undefined; };
+	return new ReadableStream<Uint8Array>({
+		start(controller) {
+			timer = setInterval(() => {
+				try { controller.enqueue(ping); } catch { stop(); }
+			}, everyMs);
+		},
+		async pull(controller) {
+			const { done, value } = await reader.read();
+			if (done) { stop(); controller.close(); return; }
+			controller.enqueue(value);
+		},
+		cancel(reason) {
+			stop();
+			return reader.cancel(reason);
+		},
+	});
+}
+
 /** The subscriber-shaped SSE response — the POST /api/chat response and
  * GET /api/chats/[id]/stream are BOTH this: same headers, same wire
  * dialect, one protocol for the client to consume. */
-export function piTurnResponse(handle: PiTurnHandle): Response {
-	return new Response(handle.subscribe(), {
+export function piTurnResponse(handle: PiTurnHandle, opts: { heartbeatMs?: number } = {}): Response {
+	return new Response(withHeartbeat(handle.subscribe(), opts.heartbeatMs ?? 20_000), {
 		headers: {
 			"Content-Type": "text/event-stream",
 			"Cache-Control": "no-cache, no-transform",
