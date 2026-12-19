@@ -1,6 +1,32 @@
 // course-planner frontend: course cards and the planner conversation
 // (question cards for Frame/Grill, background research/crystallize status).
 export function activate(ctx) {
+	// Course tasks (Task 13), shared by the Courses view and the session side panel.
+	// Done appends to tasks-done.jsonl; /korosensei approve completes it in TickTick.
+	const renderTasks = (parent, groups, sig, onChange) => {
+		const mk = (tag, text, at, cls) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; at.append(n); return n; };
+		parent.replaceChildren();
+		if (!groups.length) { mk("p", "No open course tasks.", parent, "cp-muted"); return; }
+		for (const g of groups) {
+			mk("div", g.title, parent, "cp-who");
+			for (const t of g.tasks) {
+				const row = mk("div", undefined, parent, "cp-lesson" + (t.pendingDone ? " cp-pending-done" : ""));
+				mk("span", t.title, row);
+				const right = mk("span", undefined, row, "cp-actions");
+				if (t.pendingDone) mk("span", "done · pending approval", right, "cp-muted");
+				else if (t.status === "proposed") mk("span", "proposed · approve to add to TickTick", right, "cp-muted");
+				else {
+					const box = mk("span", undefined, right, "cp-btn");
+					const h = ctx.ui.mountButton(box, { label: "Done", size: "sm", variant: "outline", onClick: async () => {
+						h.update({ disabled: true });
+						try { await ctx.call("markDone", { courseId: g.course, lesson: t.lesson }); await onChange(); }
+						catch (e) { if (!sig.aborted) h.update({ disabled: false }); throw e; }
+					} }, { signal: sig });
+				}
+			}
+		}
+		mk("p", "Synced at the Mon/Fri review · approve in Claude Code", parent, "cp-muted");
+	};
 	ctx.registerView({ id: "courses", name: "Courses", mount(container, signal) {
 		let alive = !signal.aborted, selected = null, current = null, sending = false;
 		let model, thinkingLevel, draft = "", composer, pollTimer = null;
@@ -23,6 +49,8 @@ export function activate(ctx) {
 			try { await fn(...args); } catch (e) { if (alive) error.textContent = e instanceof Error ? e.message : String(e); }
 		};
 		const list = el("div", undefined, container, "cp-courses");
+		el("h2", "Tasks");
+		const tasksBox = el("div", undefined, container, "cp-tasks");
 		// Prototype: plan inside a native session, so questions use the session's own cards.
 		el("h2", "Plan in a session (prototype)");
 		const sessionRow = el("div", undefined, container, "cp-row");
@@ -97,6 +125,7 @@ export function activate(ctx) {
 				}
 			}
 			if (!data.courses.length && !data.error) el("p", "No courses yet.", list, "cp-muted");
+			renderTasks(tasksBox, await ctx.call("tasks"), sig, () => loadCourses());
 			jobsLine.replaceChildren();
 			for (const j of jobs.filter((x) => x.status !== "succeeded").slice(-3)) {
 				const row = el("div", `${j.kind} · ${j.courseId} · ${j.status}`, jobsLine);
@@ -307,6 +336,20 @@ export function activate(ctx) {
 			container.replaceChildren(); container.classList.remove("course-planner");
 		};
 	} });
+	const tasksPanel = ctx.registerSidePanel({ id: "course-tasks", title: "Course tasks", mount(container) {
+		container.classList.add("course-planner");
+		let ctl = null;
+		const load = async () => {
+			ctl?.abort(); ctl = new AbortController();
+			const box = document.createElement("div"); container.replaceChildren(box);
+			renderTasks(box, await ctx.call("tasks"), ctl.signal, load);
+		};
+		void load();
+		const off = ctx.onNotification((ev) => { if (ev.topic === "courses-changed") void load(); });
+		return () => { ctl?.abort(); off(); container.replaceChildren(); };
+	} });
+	ctx.registerAction({ id: "tasks", name: "Course tasks", run: () => { tasksPanel.open(); } });
+	ctx.placeAction({ id: "session-tasks", actionId: "tasks", location: "top-bar", sessions: ["teaching"] });
 	ctx.registerAction({ id: "open", name: "Open courses", run: () => ctx.app.openView("courses") });
 	ctx.placeAction({ id: "sidebar-open", actionId: "open", location: "sidebar" });
 }

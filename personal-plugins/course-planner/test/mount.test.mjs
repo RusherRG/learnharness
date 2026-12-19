@@ -36,9 +36,13 @@ const views = [];
 const course = { id: "c", title: "C", kind: "project", status: "active", stage: "active",
 	lessons: [{ id: "L01", title: "t", status: "todo" }], next: { id: "L01", title: "t", status: "todo" } };
 const planning = { id: "p", title: "P", kind: "topic", status: "planning", stage: "grill", lessons: [], next: null };
-const replies = { courses: { root: "/x", courses: [course, planning] }, jobs: [], lessonSessions: [], agents: [] };
+const tasks = [{ course: "c", title: "C", tasks: [{ lesson: "L01", title: "Learn C: L01 t", status: "open", pendingDone: false },
+	{ lesson: "L02", title: "Learn C: L02 u", status: "proposed", pendingDone: false }] }];
+const replies = { courses: { root: "/x", courses: [course, planning] }, jobs: [], lessonSessions: [], agents: [], tasks };
+const panels = [];
 const ctx = {
 	registerView: (v) => views.push(v), registerAction() {}, placeAction() {},
+	registerSidePanel: (panel) => { panels.push(panel); return { open() {}, dispose() {} }; },
 	ui: new Proxy({}, { get: (_t, name) => (_box, props) => {
 		if (name === "mountButton") buttons.push(props.label);
 		validate(name, props);
@@ -60,7 +64,15 @@ for (const view of views) {
 	ac.abort();
 	console.log(`mounted ${view.id}`);
 }
-for (const want of ["Start L01", "Continue planning in a session", "New planner conversation"]) {
+for (const panel of panels) {
+	const ac = new AbortController();
+	const cleanup = panel.mount(node(), { surface: "home", signal: ac.signal, surfaceTarget: {} });
+	await new Promise((r) => setTimeout(r, 50));
+	if (typeof cleanup === "function") cleanup();
+	ac.abort();
+	console.log(`mounted panel ${panel.id}`);
+}
+for (const want of ["Start L01", "Continue planning in a session", "New planner conversation", "Done"]) {
 	if (!buttons.includes(want)) throw new Error(`missing button "${want}"; mounted: ${JSON.stringify(buttons)}`);
 }
 console.log(`buttons ok: ${buttons.length} mounted`);

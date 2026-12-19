@@ -467,6 +467,36 @@ exports.activate = (ctx) => {
 		return Object.entries(bindings).filter(([, b]) => b.mode === "lesson")
 			.map(([chatId, b]) => ({ chatId, course: b.course, lesson: b.lesson, at: b.at, exists: live.has(chatId) }));
 	});
+	// ---- course tasks (Task 13): read tasks.json, append Done clicks for approve ----
+	const readDone = (dir) => {
+		const f = path.join(dir, "tasks-done.jsonl");
+		return fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l)) : [];
+	};
+	ctx.handle("tasks", () => {
+		const out = [];
+		for (const c of listCourses().courses) {
+			const dir = courseDir(c.id);
+			const f = path.join(dir, "tasks.json");
+			if (!fs.existsSync(f)) continue;
+			const pendingDone = new Set(readDone(dir).map((d) => d.lesson));
+			const tasks = JSON.parse(fs.readFileSync(f, "utf8")).filter((t) => t.status === "open" || t.status === "proposed")
+				.map((t) => ({ lesson: t.lesson, title: t.title, status: t.status, pendingDone: pendingDone.has(t.lesson) }));
+			if (tasks.length) out.push({ course: c.id, title: c.title, tasks });
+		}
+		return out;
+	});
+	ctx.handle("markDone", (v) => {
+		const x = input(v);
+		const dir = courseDir(x.courseId);
+		const f = path.join(dir, "tasks.json");
+		const task = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8")).find((t) => t.lesson === x.lesson) : null;
+		if (!task) throw new Error(`No task for ${x.lesson} in ${x.courseId}`);
+		if (task.status !== "open") throw new Error(`${x.lesson} isn't in TickTick yet (status ${task.status}); run /korosensei approve first`);
+		if (readDone(dir).some((d) => d.lesson === x.lesson)) return { already: true };
+		fs.appendFileSync(path.join(dir, "tasks-done.jsonl"), JSON.stringify({ ts: new Date().toISOString(), lesson: x.lesson, ticktick_id: task.ticktick_id }) + "\n");
+		ctx.events.emit("courses-changed");
+		return { ok: true };
+	});
 	ctx.handle("finishLesson", async (v) => {
 		const x = input(v);
 		const b = bindings[str(x.chatId, "chatId", 100)];
