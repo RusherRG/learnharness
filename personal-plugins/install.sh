@@ -2,7 +2,8 @@
 # Install each personal plugin as a Community plugin: <LH_DATA_DIR>/plugins/<id>/dist/.
 # A plugin with a package.json is built into dist/; a plain-JS plugin keeps its runtime
 # files in plugin/ (upstream's .gitignore ignores every dist/, so source can't live there).
-# Only dist/ is replaced; the sibling data/ (plugin state) is kept.
+# Only dist/ is replaced; the sibling data/ (plugin state) is kept. Each plugin's
+# test/*.test.mjs runs first, and a failure stops before anything is copied.
 # Afterwards: sudo supervisorctl restart learnharness, then enable the plugin in
 # Settings -> Community plugins (first install only).
 set -euo pipefail
@@ -13,6 +14,10 @@ for p in */; do
   if [ -f "$p/package.json" ]; then ( cd "$p" && npm ci && npm run build ); src="$p/dist"
   elif [ -f "$p/plugin/manifest.json" ]; then src="$p/plugin"
   else continue; fi
+  for t in "$p"/test/*.test.mjs; do   # a plugin's tests gate its install
+    [ -f "$t" ] || continue
+    node "$t" "$src/main.js" >/dev/null || { echo "test failed: $t (not installed)" >&2; exit 1; }
+  done
   id=$(node -p "require('./$src/manifest.json').id")
   [ "$id" = "$p" ] || { echo "manifest id '$id' must match folder '$p'" >&2; exit 1; }
   dest="$LH_DATA_DIR/plugins/$p"

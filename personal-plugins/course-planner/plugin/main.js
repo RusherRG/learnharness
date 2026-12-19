@@ -16,6 +16,12 @@ export function activate(ctx) {
 		el("h1", "Courses");
 		const rootLine = el("p", "", container, "cp-muted");
 		const error = el("p", "", container, "cp-error"); error.setAttribute("role", "alert");
+		// Defined before any widget below wires it into a handler (const has no hoisting).
+		const guarded = (fn) => async (...args) => {
+			error.textContent = "";
+			if (!alive) return;
+			try { await fn(...args); } catch (e) { if (alive) error.textContent = e instanceof Error ? e.message : String(e); }
+		};
 		const list = el("div", undefined, container, "cp-courses");
 		// Prototype: plan inside a native session, so questions use the session's own cards.
 		el("h2", "Plan in a session (prototype)");
@@ -46,12 +52,6 @@ export function activate(ctx) {
 		const transcript = el("div", undefined, container, "cp-transcript");
 		const pending = el("div", undefined, container, "cp-pending");
 		const composerBox = el("div");
-
-		const guarded = (fn) => async (...args) => {
-			error.textContent = "";
-			if (!alive) return;
-			try { await fn(...args); } catch (e) { if (alive) error.textContent = e instanceof Error ? e.message : String(e); }
-		};
 
 		// ---- courses ----
 		const loadCourses = guarded(async () => {
