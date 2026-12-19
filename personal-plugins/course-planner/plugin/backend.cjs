@@ -333,6 +333,11 @@ async function finishLesson(ctx, courseId, lessonId, chatId, passed) {
 	const lesson = lessonBlock(planText, lessonId);
 	const record = ctx.learning.getSession(chatId);
 	if (!record) throw new Error("That session no longer exists");
+	// An empty session must not produce a reference sheet or change the lesson's status.
+	const spoken = (record.messages ?? []).filter((m) => m.role === "user" || m.role === "assistant");
+	if (!spoken.some((m) => m.role === "user") || !spoken.some((m) => m.role === "assistant")) {
+		throw new Error(`${lesson.id}'s session has no lesson in it yet (no exchange between you and the tutor). Open it and learn first; nothing was changed.`);
+	}
 	const catalog = await ctx.inference.catalog();
 	const slot = catalog.slots?.strong ?? catalog.slots?.cheap;
 	if (!slot) throw new Error("Configure a model slot (Settings -> Models) to write the reference sheet");
