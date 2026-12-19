@@ -60,6 +60,7 @@ export function activate(ctx) {
 		el("p", "Start with \"<topic>\" or \"/path/to/plan.md --tasks 16,17\". Pick a model, then send. The planner asks questions here; research and the lesson plan run in the background with the signed-in Claude Code.", container, "cp-muted");
 		const controls = el("div", undefined, container, "cp-row");
 		let agentOptions = [];
+		const NO_AGENTS = [{ value: "", label: "No planner conversations yet" }];
 		const createBox = el("span", undefined, controls);
 		const pickBox = el("span", undefined, controls);
 		const status = el("p", "", container, "cp-muted");
@@ -246,7 +247,8 @@ export function activate(ctx) {
 			if (!alive) return;
 			agentOptions = agents.map((a) => ({ value: a.id, label: `${a.id.slice(0, 8)} · ${a.status}` }));
 			selected = preferred ?? selected ?? agents.at(-1)?.id ?? null;
-			pick.update({ options: agentOptions, value: selected ?? "", disabled: !agentOptions.length });
+			// The host requires value to match an option, so an empty list shows a placeholder.
+			pick.update(agentOptions.length ? { options: agentOptions, value: selected, disabled: false } : { options: NO_AGENTS, value: "", disabled: true });
 			if (selected) await refresh();
 			else { status.textContent = "Pick a model and create a planner conversation."; syncComposer(); }
 		});
@@ -255,7 +257,7 @@ export function activate(ctx) {
 			const snap = await ctx.call("create", { model: { ...model, ...(thinkingLevel !== undefined ? { thinkingLevel } : {}) } });
 			await loadAgents(snap.id);
 		}) }, { signal });
-		const pick = ctx.ui.mountSelect(pickBox, { label: "Planner conversation", value: "", options: [], disabled: true,
+		const pick = ctx.ui.mountSelect(pickBox, { label: "Planner conversation", value: "", options: NO_AGENTS, disabled: true,
 			onChange: (v) => { selected = v; pick.update({ value: v }); pending.dataset.calls = ""; void refresh(); } }, { signal });
 
 		const props = () => ({

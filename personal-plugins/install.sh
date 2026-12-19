@@ -16,7 +16,10 @@ for p in */; do
   else continue; fi
   for t in "$p"/test/*.test.mjs; do   # a plugin's tests gate its install
     [ -f "$t" ] || continue
-    node "$t" "$src/main.js" >/dev/null || { echo "test failed: $t (not installed)" >&2; exit 1; }
+    # tsx (from the fork's own node_modules) lets the tests load the host's widget validators.
+    tsx="$(cd .. && pwd)/node_modules/.bin/tsx"
+    [ -x "$tsx" ] || { echo "tsx not found at $tsx; run npm ci in the fork first" >&2; exit 1; }
+    "$tsx" "$t" "$src/main.js" >/dev/null 2>&1 || { echo "test failed: $t (not installed); rerun it with $tsx to see why" >&2; exit 1; }
   done
   id=$(node -p "require('./$src/manifest.json').id")
   [ "$id" = "$p" ] || { echo "manifest id '$id' must match folder '$p'" >&2; exit 1; }
