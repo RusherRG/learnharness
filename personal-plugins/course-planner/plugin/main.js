@@ -1,0 +1,287 @@
+// course-planner frontend: course cards and the planner conversation
+// (question cards for Frame/Grill, background research/crystallize status).
+export function activate(ctx) {
+	ctx.registerView({ id: "courses", name: "Courses", mount(container, signal) {
+		let alive = !signal.aborted, selected = null, current = null, sending = false;
+		let model, thinkingLevel, draft = "", composer, pollTimer = null;
+		signal.addEventListener("abort", () => { alive = false; }, { once: true });
+		container.classList.add("course-planner");
+		const el = (tag, text, parent = container, cls) => {
+			const n = document.createElement(tag);
+			if (text !== undefined) n.textContent = text;
+			if (cls) n.className = cls;
+			parent.append(n);
+			return n;
+		};
+		el("h1", "Courses");
+		const rootLine = el("p", "", container, "cp-muted");
+		const error = el("p", "", container, "cp-error"); error.setAttribute("role", "alert");
+		const list = el("div", undefined, container, "cp-courses");
+		// Prototype: plan inside a native session, so questions use the session's own cards.
+		el("h2", "Plan in a session (prototype)");
+		const sessionRow = el("div", undefined, container, "cp-row");
+		let request = "";
+		const reqBox = el("div", undefined, sessionRow);
+		const reqInput = ctx.ui.mountInput(reqBox, { label: "Topic or plan.md path", value: "", placeholder: "LLM fundamentals   or   /home/.../plan.md --tasks 16,17",
+			onChange: (v) => { request = v; reqInput.update({ value: v }); startBtn.update({ disabled: !v.trim() }); } }, { signal });
+		const btnBox = el("div", undefined, sessionRow);
+		const startBtn = ctx.ui.mountButton(btnBox, { label: "Start planning session", disabled: true, onClick: guarded(async () => {
+			const topic = request.trim();
+			startBtn.update({ disabled: true });
+			const res = await fetch("/api/chats", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: `Plan: ${topic}` }) });
+			if (!res.ok) throw new Error(`Could not create a session (HTTP ${res.status})`);
+			const { id } = await res.json();
+			await ctx.call("bindPlanner", { chatId: id, request: topic.startsWith("plan ") ? topic : `plan ${topic}` });
+			ctx.app.openSession(id);
+		}) }, { signal });
+		el("p", "Opens a normal session in planning mode. Send any first message (e.g. \"start\") to begin.", container, "cp-muted");
+
+		el("h2", "Planner");
+		el("p", "Start with \"<topic>\" or \"/path/to/plan.md --tasks 16,17\". Pick a model, then send. The planner asks questions here; research and the lesson plan run in the background with the signed-in Claude Code.", container, "cp-muted");
+		const controls = el("div", undefined, container, "cp-row");
+		const create = el("button", "New planner conversation", controls);
+		const pick = el("select", undefined, controls); pick.setAttribute("aria-label", "Planner conversation");
+		const status = el("p", "", container, "cp-muted");
+		const jobsLine = el("div", undefined, container, "cp-jobs");
+		const transcript = el("div", undefined, container, "cp-transcript");
+		const pending = el("div", undefined, container, "cp-pending");
+		const composerBox = el("div");
+
+		const guarded = (fn) => async (...args) => {
+			error.textContent = "";
+			if (!alive) return;
+			try { await fn(...args); } catch (e) { if (alive) error.textContent = e instanceof Error ? e.message : String(e); }
+		};
+
+		// ---- courses ----
+		const loadCourses = guarded(async () => {
+			const [data, jobs, lessonSessions] = await Promise.all([ctx.call("courses"), ctx.call("jobs"), ctx.call("lessonSessions")]);
+			if (!alive) return;
+			rootLine.textContent = data.error ? `${data.error}: ${data.root}` : data.root;
+			list.replaceChildren();
+			for (const c of data.courses) {
+				const card = el("div", undefined, list, "cp-card");
+				el("strong", c.title, card);
+				el("span", ` · ${c.kind ?? "topic"} · ${c.stage === "active" ? "active" : "planning: " + c.stage}`, card, "cp-muted");
+				const job = [...jobs].reverse().find((j) => j.courseId === c.id);
+				if (job && (job.status === "running" || c.stage !== "active")) el("div", `${job.kind}: ${job.status}${job.status === "running" ? " (started " + new Date(job.startedAt).toLocaleTimeString() + ")" : ""}`, card, "cp-muted");
+				if (c.lessons.length) el("div", c.next ? `Next: ${c.next.id} — ${c.next.title} (${c.next.status})` : "All lessons passed", card);
+				if (c.stage === "active") lessonRows(card, c, lessonSessions.filter((s) => s.course === c.id && s.exists));
+				const resume = { research: `Research is running or done for ${c.id}. If research/report.md exists, continue to Grill.`, grill: `Research is done for ${c.id}; continue to Grill.`, confirm: `The plan for ${c.id} is written; continue to Confirm.` }[c.stage];
+				if (resume) {
+					const b = el("button", "Continue planning", card);
+					b.onclick = () => { draft = resume; syncComposer(); composerBox.scrollIntoView({ behavior: "smooth" }); };
+				}
+			}
+			if (!data.courses.length && !data.error) el("p", "No courses yet.", list, "cp-muted");
+			jobsLine.replaceChildren();
+			for (const j of jobs.filter((x) => x.status !== "succeeded").slice(-3)) {
+				const row = el("div", `${j.kind} · ${j.courseId} · ${j.status}`, jobsLine);
+				if (j.status === "failed" && j.tail) el("pre", j.tail.slice(-600), row, "cp-tail");
+			}
+			const running = jobs.some((j) => j.status === "running");
+			if (running && !pollTimer) pollTimer = setInterval(() => void loadCourses(), 15_000);
+			if (!running && pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+		});
+
+		// ---- lessons: start a seeded session, finish with a reference sheet ----
+		const lessonRows = (card, c, sessions) => {
+			const rows = el("div", undefined, card, "cp-lessons");
+			for (const l of c.lessons) {
+				const row = el("div", undefined, rows, "cp-lesson");
+				el("span", `${l.id} — ${l.title}`, row);
+				el("span", ` · ${l.status}`, row, "cp-muted");
+				const linked = sessions.filter((s) => s.lesson === l.id).at(-1);
+				const actions = el("span", undefined, row, "cp-actions");
+				const btn = (label, fn) => { const b = el("button", label, actions); b.type = "button"; b.onclick = guarded(async () => { b.disabled = true; try { await fn(); } finally { if (alive) b.disabled = false; } }); return b; };
+				if (linked) {
+					btn("Open", async () => ctx.app.openSession(linked.chatId));
+					btn("Mark taught", async () => finish(linked, false));
+					btn("Mark passed", async () => finish(linked, true));
+				} else if (c.next?.id === l.id) {
+					btn(`Start ${l.id}`, async () => {
+						const { title } = await ctx.call("lessonTitle", { courseId: c.id, lessonId: l.id });
+						const res = await fetch("/api/chats", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title }) });
+						if (!res.ok) throw new Error(`Could not create the lesson session (HTTP ${res.status})`);
+						const { id } = await res.json();
+						await ctx.call("bindLesson", { courseId: c.id, lessonId: l.id, chatId: id });
+						ctx.app.openSession(id);
+					});
+				}
+			}
+		};
+		const finish = async (linked, passed) => {
+			status.textContent = `Writing the ${linked.lesson} reference sheet…`;
+			const r = await ctx.call("finishLesson", { chatId: linked.chatId, passed });
+			status.textContent = `${linked.lesson}: ${r.status} · ${r.sheet}`;
+			await loadCourses();
+		};
+
+		// ---- planner conversation ----
+		// Question cards and the transcript use the host's own widgets: mountOptionList
+		// and mountAnsweredOptions are the session question card's option rows,
+		// mountMarkdown is the host Markdown renderer.
+		const LETTERS = "ABCD";
+		const textOf = (m) => typeof m.content === "string" ? m.content
+			: (m.content ?? []).filter((p) => p.type === "text").map((p) => p.text).join("\n").trim();
+		const markdown = (parent, text, sig) => { const box = el("div", undefined, parent, "cp-md"); ctx.ui.mountMarkdown(box, { text }, { signal: sig }); };
+		let transcriptCtl = null, pendingCtl = null;
+
+		const renderTranscript = (snap) => {
+			transcriptCtl?.abort(); transcriptCtl = new AbortController();
+			const sig = transcriptCtl.signal;
+			transcript.replaceChildren();
+			const answers = new Map(snap.messages.filter((m) => m.role === "toolResult").map((m) => [m.toolCallId, textOf(m)]));
+			for (const m of [...snap.messages, ...(snap.partial ? [snap.partial] : [])]) {
+				if (m.role === "user") {
+					const row = el("div", undefined, transcript, "cp-turn cp-you");
+					el("div", "You", row, "cp-who"); markdown(row, textOf(m), sig);
+				} else if (m.role === "assistant") {
+					const t = textOf(m);
+					if (t) { const row = el("div", undefined, transcript, "cp-turn"); el("div", "Planner", row, "cp-who"); markdown(row, t, sig); }
+					for (const part of m.content ?? []) {
+						if (part.type !== "toolCall") continue;
+						if (part.name === "ask" && answers.has(part.id)) answeredCard(part.arguments ?? {}, answers.get(part.id), sig);
+						else if (part.name !== "ask") el("div", `· ${part.name.replaceAll("_", " ")}`, transcript, "cp-muted");
+					}
+				}
+			}
+			transcript.scrollTop = transcript.scrollHeight;
+		};
+
+		const answeredCard = (args, answer, sig) => {
+			const card = el("div", undefined, transcript, "cp-question cp-answered");
+			markdown(card, args.question ?? "", sig);
+			const opts = args.options ?? [];
+			const hit = opts.findIndex((o) => answer === o || answer.startsWith(o + " — "));
+			if (opts.length) {
+				const box = el("div", undefined, card);
+				ctx.ui.mountAnsweredOptions(box, { label: "Answer", options: opts.map((o, i) => ({ key: String(i), label: o, letter: LETTERS[i], selected: i === hit })) }, { signal: sig });
+			}
+			const note = hit >= 0 ? answer.slice(opts[hit].length).replace(/^ — /, "") : answer;
+			if (note) markdown(card, `**Your answer:** ${note}`, sig);
+		};
+
+		const renderPending = (snap) => {
+			const key = JSON.stringify(snap.pending.map((p) => p.toolCallId));
+			if (pending.dataset.calls === key) return; // keep in-progress answers across refreshes
+			pending.dataset.calls = key;
+			pendingCtl?.abort(); pendingCtl = new AbortController();
+			const sig = pendingCtl.signal;
+			pending.replaceChildren();
+			for (const call of snap.pending) {
+				const args = call.input ?? {};
+				const opts = args.options ?? [];
+				let chosen = [], note = "";
+				const card = el("div", undefined, pending, "cp-question");
+				markdown(card, args.question ?? call.toolName, sig);
+				let list = null, area, button;
+				const ready = () => (opts.length ? chosen.length > 0 || note.trim() : note.trim());
+				const sync = () => button.update({ disabled: !ready() });
+				if (opts.length) {
+					const box = el("div", undefined, card);
+					list = ctx.ui.mountOptionList(box, {
+						label: args.question ?? "Options", mode: "single", selected: chosen,
+						options: opts.map((o, i) => ({ key: String(i), label: o, letter: LETTERS[i], ...(i === 0 ? { description: "Recommended" } : {}) })),
+						onChange: (next) => { chosen = [...next]; list.update({ selected: chosen }); sync(); },
+					}, { signal: sig });
+				}
+				const areaBox = el("div", undefined, card);
+				area = ctx.ui.mountTextarea(areaBox, {
+					label: opts.length ? "Add a note or your own answer (optional)" : "Your answer", value: note, rows: 3,
+					placeholder: opts.length ? "Optional" : "Type your answer", onChange: (v) => { note = v; area.update({ value: note }); sync(); },
+				}, { signal: sig });
+				const buttonBox = el("div", undefined, card);
+				button = ctx.ui.mountButton(buttonBox, {
+					label: "Submit", disabled: true,
+					onClick: guarded(async () => {
+						const pickedLabel = chosen.length ? opts[Number(chosen[0])] : "";
+						const value = pickedLabel && note.trim() ? `${pickedLabel} — ${note.trim()}` : (pickedLabel || note.trim());
+						button.update({ disabled: true }); list?.update({ disabled: true });
+						show(await ctx.call("answer", { id: selected, toolCallId: call.toolCallId, answer: value, requestId: crypto.randomUUID() }));
+					}),
+				}, { signal: sig });
+			}
+		};
+
+		const show = (snap) => {
+			if (!alive || snap.id !== selected) return;
+			current = snap;
+			status.textContent = snap.status + (snap.error ? ": " + snap.error : "");
+			renderTranscript(snap);
+			renderPending(snap);
+			syncComposer();
+		};
+		let refreshing = false;
+		const refresh = guarded(async () => {
+			if (!selected || refreshing) return;
+			refreshing = true;
+			try { const id = selected; const snap = await ctx.call("get", { id }); if (id === selected) show(snap); }
+			finally { refreshing = false; }
+		});
+		const loadAgents = guarded(async (preferred) => {
+			const agents = await ctx.call("agents");
+			if (!alive) return;
+			pick.replaceChildren();
+			for (const a of agents) { const o = el("option", `${a.id.slice(0, 8)} · ${a.status}`, pick); o.value = a.id; }
+			selected = preferred ?? selected ?? agents.at(-1)?.id ?? null;
+			if (selected) { pick.value = selected; await refresh(); }
+			else { status.textContent = "Pick a model and create a planner conversation."; syncComposer(); }
+		});
+		create.onclick = guarded(async () => {
+			if (!model) throw new Error("Choose a configured model first");
+			const snap = await ctx.call("create", { model: { ...model, ...(thinkingLevel !== undefined ? { thinkingLevel } : {}) } });
+			await loadAgents(snap.id);
+		});
+		pick.onchange = () => { selected = pick.value; pending.dataset.calls = ""; void refresh(); };
+
+		const props = () => ({
+			composer: {
+				value: draft,
+				onChange: (v) => { draft = v; syncComposer(); },
+				onSend: () => void submit(),
+				busy: sending || current?.status === "running",
+				onStop: guarded(async () => { if (selected) { await ctx.call("abort", { id: selected }); await refresh(); } }),
+				// A first message creates the conversation, so a picked model is enough.
+				canSend: (!!selected || !!model) && !!draft.trim() && !sending && current?.status !== "running" && !current?.pending?.length,
+				placeholder: "plan <topic>   or   plan /home/.../plan.md --tasks 16,17",
+			},
+			model: { value: model, onChange: (v) => { model = v; thinkingLevel = undefined; syncComposer(); } },
+			thinking: { model, value: thinkingLevel, onChange: (v) => { thinkingLevel = v; syncComposer(); } },
+			dictation: { onTranscript: (t) => { draft += (draft ? " " : "") + t; syncComposer(); } },
+		});
+		const syncComposer = () => { if (alive) composer?.update(props()); };
+		const submit = guarded(async () => {
+			if (!props().composer.canSend) return;
+			if (!selected) {
+				const snap = await ctx.call("create", { model: { ...model, ...(thinkingLevel !== undefined ? { thinkingLevel } : {}) } });
+				await loadAgents(snap.id);
+			}
+			const id = selected, typed = draft.trim();
+			const first = !current?.messages?.length;
+			const t = first && !typed.startsWith("plan ") ? `plan ${typed}` : typed;
+			sending = true; syncComposer();
+			try {
+				const snap = await ctx.call("send", { id, text: t, requestId: crypto.randomUUID() });
+				if (alive && selected === id) { draft = ""; show(snap); }
+			} finally { sending = false; syncComposer(); }
+		});
+		composer = ctx.ui.mountStandardComposer(composerBox, props(), { signal });
+
+		const offN = ctx.onNotification((ev) => {
+			if (ev.topic === "agents-changed") void refresh();
+			if (ev.topic === "courses-changed" || ev.topic === "jobs-changed") void loadCourses();
+		});
+		const offR = ctx.onResync(() => { void loadCourses(); void loadAgents(); });
+		void loadCourses();
+		void loadAgents();
+		return () => {
+			alive = false;
+			if (pollTimer) clearInterval(pollTimer);
+			composer.dispose(); offN(); offR();
+			container.replaceChildren(); container.classList.remove("course-planner");
+		};
+	} });
+	ctx.registerAction({ id: "open", name: "Open courses", run: () => ctx.app.openView("courses") });
+	ctx.placeAction({ id: "sidebar-open", actionId: "open", location: "sidebar" });
+}

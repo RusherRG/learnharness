@@ -39,7 +39,7 @@ without login by design.
 ## Personal plugins
 
 `personal-plugins/` holds plugins built on plugin API v1: `course-planner`,
-`course-tasks` and `interview-mode`. `personal-plugins/install.sh` builds them
+`course-tasks` and `interview-mode`. `personal-plugins/install.sh` copies each plugin's `plugin/` folder (or builds `dist/` when it has a `package.json`)
 into `$LH_DATA_DIR/plugins/`. They hold no personal data; course content lives
 in a separate private repository.
 
