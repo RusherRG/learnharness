@@ -51,6 +51,10 @@ export function activate(ctx) {
 		const list = el("div", undefined, container, "cp-courses");
 		el("h2", "Tasks");
 		const tasksBox = el("div", undefined, container, "cp-tasks");
+		el("h2", "Mock interview");
+		el("p", "System design, scored against the senior IC bar, untimed. A fresh problem each time; the debrief records a scorecard and one drill in learning/interview-prep.", container, "cp-muted");
+		const mockRow = el("div", undefined, container, "cp-row");
+		const mocksBox = el("div", undefined, container, "cp-tasks");
 		// Prototype: plan inside a native session, so questions use the session's own cards.
 		el("h2", "Plan in a session (prototype)");
 		const sessionRow = el("div", undefined, container, "cp-row");
@@ -126,6 +130,9 @@ export function activate(ctx) {
 			}
 			if (!data.courses.length && !data.error) el("p", "No courses yet.", list, "cp-muted");
 			renderTasks(tasksBox, await ctx.call("tasks"), sig, () => loadCourses());
+			mockRow.replaceChildren(); mocksBox.replaceChildren();
+			hostButton(mockRow, "Start a system design mock", () => openNewSession("Mock: system design", "bindInterview", {}), sig);
+			for (const m of await ctx.call("interviews")) el("div", `${m.date} · ${m.problem} · ${m.score}`, mocksBox, "cp-muted");
 			jobsLine.replaceChildren();
 			for (const j of jobs.filter((x) => x.status !== "succeeded").slice(-3)) {
 				const row = el("div", `${j.kind} · ${j.courseId} · ${j.status}`, jobsLine);

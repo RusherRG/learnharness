@@ -90,7 +90,7 @@ function listCourses() {
 	if (!fs.existsSync(LEARNING_ROOT)) return { root: LEARNING_ROOT, courses: [], error: "Learning repo not found" };
 	const courses = [];
 	for (const name of fs.readdirSync(LEARNING_ROOT).sort()) {
-		if (!ID_RE.test(name)) continue;
+		if (!ID_RE.test(name) || name === "interview-prep") continue; // interview-prep has its own section
 		const dir = path.join(LEARNING_ROOT, name);
 		const yamlFile = path.join(dir, "course.yaml");
 		if (!fs.existsSync(yamlFile)) continue;
@@ -360,6 +360,112 @@ async function finishLesson(ctx, courseId, lessonId, chatId, passed) {
 	return { sheet: path.relative(LEARNING_ROOT, file), status: `${passed ? "passed" : "taught"} ${date}` };
 }
 
+// ---------- mock interviews (Task 14) ----------
+// Rubric, weights, hint ladder, run of show and debrief adapted from design-room
+// (https://github.com/nirmata78/design-room, MIT): guides/interviewer-guide.md,
+// levels.md §2, Scorecard-Template.md.
+
+const DIMENSIONS = ["Requirements & scoping", "Estimation", "High-level design", "Technical depth", "Trade-off reasoning",
+	"Operations, reliability & cost", "Communication & collaboration", "Handling ambiguity & pushback", "Leadership signal (technical)"];
+// levels.md §2, senior column: H = 1.5, N = 1.0, L = 0.5.
+const SENIOR_WEIGHTS = [1.0, 1.0, 1.5, 1.5, 1.0, 0.5, 1.0, 1.0, 0.5];
+
+function interviewInstructions(previousProblems) {
+	return `MOCK SYSTEM DESIGN INTERVIEW (senior IC bar, untimed). You are the interviewer, not a tutor. Do not probe, plan or teach a lesson.
+
+SETUP
+- Invent ONE fresh system design problem for this session, with concrete scale numbers (users, QPS, data size, latency target). Prefer data-intensive, streaming or distributed-systems problems. Do not reuse these earlier problems: ${previousProblems.length ? previousProblems.join("; ") : "none yet"}.
+- Frame it once: "Please drive: think out loud, ask me anything, treat me as a teammate." Read the prompt once, then let the candidate lead.
+- Untimed, but walk the phases in this order and say when you move on: requirements & scope, estimation, high-level design, deep dives (you drive: 2-3 probes, two levels deep), wrap-up (failure, scale, cost, a four-sentence summary).
+
+IN THE ROOM
+- Answer requirement questions briefly and decisively; invent consistent answers.
+- Follow-up ladder, aimed at decisions the candidate already made: "Why that choice?"; "What are the alternatives and what did you trade away?"; "What happens when this fails / doubles / 10x?"; "How would you know it's broken in production?"; "What would you cut with half the time or budget?"
+- Never teach mid-round, never lead ("don't you think you need a cache?"), never rescue a pause early.
+- When the candidate is genuinely stuck, help in rungs and COUNT them: (a) re-ask the requirement, (b) narrow the area, (c) name the tension not the answer, (d) offer a binary choice. If they cannot proceed even after (d), that is the floor: give the answer and count it.
+- Ask questions in plain chat, not with question cards, as a real interviewer would.
+
+DEBRIEF (when the wrap-up is done, or the candidate says stop)
+1. Ask first: "How do you think that went? What would you change?" Wait for the answer.
+2. Headline: the one thing that most affected the outcome.
+3. Two strengths and two improvements, each quoting a moment.
+4. Exactly one drill to practise next.
+5. Call record_scorecard: every dimension scored 1-4 against the SENIOR bar with a verbatim quote as evidence, or score null when it was never probed (never a default 2). A wall of 4s means you under-probed. Then show the candidate the weighted score and outcome the tool returns.`;
+}
+
+function weightedOutcome(scores) {
+	let num = 0, den = 0, cap = false;
+	scores.forEach((s, i) => {
+		if (s == null) return;
+		num += SENIOR_WEIGHTS[i] * s; den += SENIOR_WEIGHTS[i];
+		if (s === 1 && SENIOR_WEIGHTS[i] === 1.5) cap = true;
+	});
+	if (!den) return { weighted: null, outcome: "unscored" };
+	const w = Math.round((num / den) * 100) / 100;
+	let outcome = w >= 3.25 ? "strong hire" : w >= 2.75 ? "hire" : w >= 2.25 ? "lean no" : "no hire";
+	if (cap && (outcome === "strong hire" || outcome === "hire")) outcome = "lean no (capped: a 1 on a heavily weighted dimension)";
+	return { weighted: w, outcome };
+}
+
+const INTERVIEW_DIR = () => path.join(LEARNING_ROOT, "interview-prep");
+
+function ensureInterviewCourse() {
+	const dir = INTERVIEW_DIR();
+	fs.mkdirSync(path.join(dir, "scorecards"), { recursive: true });
+	if (!fs.existsSync(path.join(dir, "course.yaml"))) {
+		writeCourseYaml(dir, { id: "interview-prep", title: "Interview prep", kind: "topic", project: null, lh_folder: "Interview prep",
+			ticktick_list: "Jobs", tags: ["claude", "interview-prep"], status: "active", created: new Date().toISOString().slice(0, 10) });
+	}
+	const w = path.join(dir, "weaknesses.md");
+	if (!fs.existsSync(w)) atomicWrite(w, "# Interview weaknesses\n\nStanding log: one entry per mock interview, newest last. Each drill becomes a proposed TickTick task (Jobs) at the next review.\n");
+	return dir;
+}
+
+function previousProblems() {
+	const w = path.join(INTERVIEW_DIR(), "weaknesses.md");
+	if (!fs.existsSync(w)) return [];
+	return [...fs.readFileSync(w, "utf8").matchAll(/^## \S+ · system design · (.+)$/gm)].map((m) => m[1]).slice(-15);
+}
+
+function interviewTools(ctx, binding) {
+	return [
+		{ name: "interview_brief", label: "interview brief",
+			description: "Instructions for this mock interview session. Call before anything else.",
+			parameters: { type: "object", properties: {}, additionalProperties: false },
+			execute: async () => text(interviewInstructions(previousProblems())) },
+		{ name: "record_scorecard", label: "record scorecard",
+			description: "Record the mock interview's scorecard and drill after the debrief. Returns the weighted score and outcome.",
+			parameters: { type: "object", additionalProperties: false, required: ["problem", "scores", "hints", "strengths", "improvements", "drill"], properties: {
+				problem: { type: "string", description: "Problem title with its key numbers, e.g. 'URL shortener (p95 120 ms, 40k QPS)'" },
+				scores: { type: "array", minItems: 9, maxItems: 9, description: `One per dimension in this order: ${DIMENSIONS.join("; ")}`,
+					items: { type: "object", additionalProperties: false, required: ["score", "evidence"], properties: {
+						score: { type: ["integer", "null"], minimum: 1, maximum: 4 }, evidence: { type: "string" } } } },
+				hints: { type: "object", additionalProperties: false, required: ["a", "b", "c", "d", "floor"], properties: {
+					a: { type: "integer", minimum: 0 }, b: { type: "integer", minimum: 0 }, c: { type: "integer", minimum: 0 }, d: { type: "integer", minimum: 0 }, floor: { type: "integer", minimum: 0 } } },
+				strengths: { type: "array", items: { type: "string" }, maxItems: 3 },
+				improvements: { type: "array", items: { type: "string" }, maxItems: 3 },
+				drill: { type: "string" },
+			} },
+			execute: async (_id, a) => {
+				const scores = a.scores.map((s) => (s.score == null ? null : Number(s.score)));
+				a.scores.forEach((s, i) => { if (s.score != null && !String(s.evidence ?? "").trim()) throw new Error(`${DIMENSIONS[i]} is scored but has no evidence quote`); });
+				const { weighted, outcome } = weightedOutcome(scores);
+				const dir = ensureInterviewCourse();
+				const date = new Date().toISOString().slice(0, 10);
+				const problem = str(a.problem, "problem", 200).replace(/\n/g, " ");
+				const rows = DIMENSIONS.map((d, i) => `| ${d} | ${SENIOR_WEIGHTS[i]} | ${scores[i] ?? "—"} | ${(a.scores[i].evidence ?? "").replace(/\|/g, "/").replace(/\n/g, " ")} |`).join("\n");
+				const hints = `a ${a.hints.a} · b ${a.hints.b} · c ${a.hints.c} · d ${a.hints.d} · floor ${a.hints.floor}`;
+				const sheet = `# Mock · system design · ${problem}\n\n**Date:** ${date} · **Level:** senior IC · **Session:** ${binding.chatId ?? ""}\n**Weighted score:** ${weighted ?? "—"} / 4 · **Outcome:** ${outcome}\n**Hints used:** ${hints}\n\n| Dimension | Weight | Score | Evidence |\n|---|:-:|:-:|---|\n${rows}\n\n## Strengths\n${a.strengths.map((s) => `- ${s}`).join("\n")}\n\n## Improvements\n${a.improvements.map((s) => `- ${s}`).join("\n")}\n\n## Drill\n- ${a.drill}\n\nRubric adapted from design-room (MIT).\n`;
+				const sheetFile = path.join(dir, "scorecards", `${date}-${slug(problem)}.md`);
+				atomicWrite(sheetFile, sheet);
+				const entry = `\n## ${date} · system design · ${problem}\n- **Score:** ${weighted ?? "—"} / 4, ${outcome} · hints ${hints}\n${a.improvements.map((s) => `- **Weakness:** ${s}`).join("\n")}\n- **Drill:** ${str(a.drill, "drill", 500).replace(/\n/g, " ")}\n- **Scorecard:** scorecards/${path.basename(sheetFile)}\n`;
+				fs.appendFileSync(path.join(dir, "weaknesses.md"), entry);
+				ctx.events.emit("courses-changed");
+				return text(`Recorded. Weighted score ${weighted ?? "—"} / 4 (senior IC bar): ${outcome}. Scorecard: interview-prep/scorecards/${path.basename(sheetFile)}. The drill is proposed as a TickTick task at the next review.`);
+			} },
+	];
+}
+
 // ---------- planner inside a native session (prototype) ----------
 
 const SESSION_INSTRUCTIONS = `${INSTRUCTIONS}
@@ -394,11 +500,12 @@ exports.activate = (ctx) => {
 	let bindings = {};
 	try { bindings = JSON.parse(fs.readFileSync(bindFile, "utf8")); } catch (e) { if (e.code !== "ENOENT") throw e; }
 	ctx.registerInstructions({ agents: ["prober", "teacher"],
-		text: "Course sessions: if a tool named course_lesson_context is in your toolset, this session is a course lesson; call it first, before probing, and use what it returns as the session's goal, sources and closing check (you still probe the learner's real level). If a tool named course_planner_brief is in your toolset, this session is a course-planning session: call it first and follow what it returns for the whole session instead of your usual teaching flow. If neither tool is present, ignore this note." });
+		text: "Course sessions: if a tool named course_lesson_context is in your toolset, this session is a course lesson; call it first, before probing, and use what it returns as the session's goal, sources and closing check (you still probe the learner's real level). If a tool named course_planner_brief is in your toolset, this session is a course-planning session: call it first and follow what it returns for the whole session instead of your usual teaching flow. If a tool named interview_brief is in your toolset, this session is a mock interview: call it first and act as the interviewer it describes for the whole session, not as a tutor. If none of these tools is present, ignore this note." });
 	ctx.registerTools({ agents: ["prober", "teacher"], create: (c) => {
 		const b = bindings[c.chatId];
 		if (!b) return [];
 		if (b.mode === "planner") return sessionTools(ctx, jobs, b);
+		if (b.mode === "interview") return interviewTools(ctx, { ...b, chatId: c.chatId });
 		return [{ name: "course_lesson_context", label: "course lesson context",
 			description: "This course lesson's goal, prior lessons, project task, sources and closing check. Call before anything else.",
 			parameters: { type: "object", properties: {}, additionalProperties: false },
@@ -443,6 +550,18 @@ exports.activate = (ctx) => {
 		saveBindings();
 		return { chatId };
 	});
+	ctx.handle("bindInterview", (v) => {
+		const x = input(v);
+		ensureInterviewCourse();
+		bindings = { ...bindings, [str(x.chatId, "chatId", 100)]: { mode: "interview", track: "system-design", level: "senior", at: new Date().toISOString() } };
+		saveBindings();
+		return { ok: true };
+	});
+	ctx.handle("interviews", () => {
+		const w = path.join(INTERVIEW_DIR(), "weaknesses.md");
+		if (!fs.existsSync(w)) return [];
+		return [...fs.readFileSync(w, "utf8").matchAll(/^## (\S+) · system design · (.+)\n- \*\*Score:\*\* (.+)$/gm)].map((m) => ({ date: m[1], problem: m[2], score: m[3] })).slice(-5).reverse();
+	});
 	ctx.handle("lessonTitle", (v) => {
 		const x = input(v);
 		const dir = courseDir(x.courseId);
@@ -474,7 +593,8 @@ exports.activate = (ctx) => {
 	};
 	ctx.handle("tasks", () => {
 		const out = [];
-		for (const c of listCourses().courses) {
+		const all = [...listCourses().courses, ...(fs.existsSync(path.join(INTERVIEW_DIR(), "tasks.json")) ? [{ id: "interview-prep", title: "Interview prep" }] : [])];
+		for (const c of all) {
 			const dir = courseDir(c.id);
 			const f = path.join(dir, "tasks.json");
 			if (!fs.existsSync(f)) continue;

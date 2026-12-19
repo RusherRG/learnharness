@@ -38,7 +38,7 @@ const course = { id: "c", title: "C", kind: "project", status: "active", stage: 
 const planning = { id: "p", title: "P", kind: "topic", status: "planning", stage: "grill", lessons: [], next: null };
 const tasks = [{ course: "c", title: "C", tasks: [{ lesson: "L01", title: "Learn C: L01 t", status: "open", pendingDone: false },
 	{ lesson: "L02", title: "Learn C: L02 u", status: "proposed", pendingDone: false }] }];
-const replies = { courses: { root: "/x", courses: [course, planning] }, jobs: [], lessonSessions: [], agents: [], tasks };
+const replies = { courses: { root: "/x", courses: [course, planning] }, jobs: [], lessonSessions: [], agents: [], tasks, interviews: [{ date: "2026-12-19", problem: "X (1k QPS)", score: "3 / 4, hire" }] };
 const panels = [];
 const ctx = {
 	registerView: (v) => views.push(v), registerAction() {}, placeAction() {},
@@ -72,7 +72,7 @@ for (const panel of panels) {
 	ac.abort();
 	console.log(`mounted panel ${panel.id}`);
 }
-for (const want of ["Start L01", "Continue planning in a session", "New planner conversation", "Done"]) {
+for (const want of ["Start L01", "Continue planning in a session", "New planner conversation", "Done", "Start a system design mock"]) {
 	if (!buttons.includes(want)) throw new Error(`missing button "${want}"; mounted: ${JSON.stringify(buttons)}`);
 }
 console.log(`buttons ok: ${buttons.length} mounted`);
