@@ -123,7 +123,9 @@ function createJobs(ctx) {
 		jobs.push(job); save();
 		const env = { ...process.env };
 		delete env.ANTHROPIC_API_KEY; // subscription billing only
-		const child = spawn(CLAUDE, ["-p", prompt, "--permission-mode", "acceptEdits",
+		// disableAllHooks: the user's interactive hooks (e.g. TickTick checkpoints) must not
+		// fire inside an unattended run; scoped to this run only.
+		const child = spawn(CLAUDE, ["-p", prompt, "--settings", JSON.stringify({ disableAllHooks: true }), "--permission-mode", "acceptEdits",
 			"--allowedTools", "Read,Write,Edit,Glob,Grep,WebSearch,WebFetch,Agent,Skill,Bash(uv run:*),Bash(gh api:*)"],
 			{ cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] });
 		children.set(job.id, child);
