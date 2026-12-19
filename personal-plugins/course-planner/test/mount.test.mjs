@@ -18,13 +18,15 @@ const node = () => ({
 globalThis.document = { createElement: () => node() };
 
 const widget = () => ({ update() {}, dispose() {} });
+const buttons = []; // labels of every host button mounted
 const views = [];
 const course = { id: "c", title: "C", kind: "project", status: "active", stage: "active",
 	lessons: [{ id: "L01", title: "t", status: "todo" }], next: { id: "L01", title: "t", status: "todo" } };
-const replies = { courses: { root: "/x", courses: [course] }, jobs: [], lessonSessions: [], agents: [] };
+const planning = { id: "p", title: "P", kind: "topic", status: "planning", stage: "grill", lessons: [], next: null };
+const replies = { courses: { root: "/x", courses: [course, planning] }, jobs: [], lessonSessions: [], agents: [] };
 const ctx = {
 	registerView: (v) => views.push(v), registerAction() {}, placeAction() {},
-	ui: new Proxy({}, { get: () => () => widget() }),
+	ui: new Proxy({}, { get: (_t, name) => (_box, props) => { if (name === "mountButton") buttons.push(props.label); return widget(); } }),
 	call: async (op) => replies[op] ?? null,
 	onNotification: () => () => {}, onResync: () => () => {},
 	app: { openSession() {}, openView() {} },
@@ -41,3 +43,7 @@ for (const view of views) {
 	ac.abort();
 	console.log(`mounted ${view.id}`);
 }
+for (const want of ["Start L01", "Continue planning in a session", "New planner conversation"]) {
+	if (!buttons.includes(want)) throw new Error(`missing button "${want}"; mounted: ${JSON.stringify(buttons)}`);
+}
+console.log(`buttons ok: ${buttons.length} mounted`);

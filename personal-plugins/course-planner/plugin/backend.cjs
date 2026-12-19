@@ -151,6 +151,7 @@ function createJobs(ctx) {
 const INSTRUCTIONS = `You are the course planner for a personal learning setup. You plan a COURSE: a folder of plain files in ~/Projects/learning/<course>/ that he then learns one LESSON at a time in LearnHarness. You run two stages yourself, Frame and Grill; Research and Crystallize run as background jobs you start with tools.
 
 The user's first message is "plan <topic>" or "plan <path to a project plan.md> [--tasks N,M]".
+Or the request is "Resume planning course <id>. ..." for a course that already exists: skip Frame, use that course id, and go straight to the stage the request names (Grill reads the report first; Confirm reads the plan first). Never call write_brief for a course that has a brief.
 
 FRAME
 - Choose a kebab-case course id named after what is learned (e.g. mcp-fundamentals).

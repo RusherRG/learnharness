@@ -31,22 +31,37 @@ export function activate(ctx) {
 		const reqInput = ctx.ui.mountInput(reqBox, { label: "Topic or plan.md path", value: "", placeholder: "LLM fundamentals   or   /home/.../plan.md --tasks 16,17",
 			onChange: (v) => { request = v; reqInput.update({ value: v }); startBtn.update({ disabled: !v.trim() }); } }, { signal });
 		const btnBox = el("div", undefined, sessionRow);
+		// One way to start any course session: create it (private POST /api/chats),
+		// link it in the backend, then open it with the public openSession.
+		const openNewSession = async (title, bindOp, bindArgs) => {
+			const res = await fetch("/api/chats", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title }) });
+			if (!res.ok) throw new Error(`Could not create a session (HTTP ${res.status})`);
+			const { id } = await res.json();
+			await ctx.call(bindOp, { ...bindArgs, chatId: id });
+			ctx.app.openSession(id);
+		};
+		// Host button that disables itself while its action runs.
+		const hostButton = (parent, label, fn, sig, extra = {}) => {
+			const box = el("span", undefined, parent, "cp-btn");
+			const h = ctx.ui.mountButton(box, { label, size: "sm", ...extra, onClick: guarded(async () => {
+				h.update({ disabled: true });
+				try { await fn(); } finally { if (alive && !sig.aborted) h.update({ disabled: false }); }
+			}) }, { signal: sig });
+			return h;
+		};
 		const startBtn = ctx.ui.mountButton(btnBox, { label: "Start planning session", disabled: true, onClick: guarded(async () => {
 			const topic = request.trim();
 			startBtn.update({ disabled: true });
-			const res = await fetch("/api/chats", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: `Plan: ${topic}` }) });
-			if (!res.ok) throw new Error(`Could not create a session (HTTP ${res.status})`);
-			const { id } = await res.json();
-			await ctx.call("bindPlanner", { chatId: id, request: topic.startsWith("plan ") ? topic : `plan ${topic}` });
-			ctx.app.openSession(id);
+			await openNewSession(`Plan: ${topic}`, "bindPlanner", { request: topic.startsWith("plan ") ? topic : `plan ${topic}` });
 		}) }, { signal });
 		el("p", "Opens a normal session in planning mode. Send any first message (e.g. \"start\") to begin.", container, "cp-muted");
 
 		el("h2", "Planner");
 		el("p", "Start with \"<topic>\" or \"/path/to/plan.md --tasks 16,17\". Pick a model, then send. The planner asks questions here; research and the lesson plan run in the background with the signed-in Claude Code.", container, "cp-muted");
 		const controls = el("div", undefined, container, "cp-row");
-		const create = el("button", "New planner conversation", controls);
-		const pick = el("select", undefined, controls); pick.setAttribute("aria-label", "Planner conversation");
+		let agentOptions = [];
+		const createBox = el("span", undefined, controls);
+		const pickBox = el("span", undefined, controls);
 		const status = el("p", "", container, "cp-muted");
 		const jobsLine = el("div", undefined, container, "cp-jobs");
 		const transcript = el("div", undefined, container, "cp-transcript");
@@ -54,10 +69,13 @@ export function activate(ctx) {
 		const composerBox = el("div");
 
 		// ---- courses ----
+		let cardsCtl = null; // aborted on each re-render, disposing the cards' widgets
 		const loadCourses = guarded(async () => {
 			const [data, jobs, lessonSessions] = await Promise.all([ctx.call("courses"), ctx.call("jobs"), ctx.call("lessonSessions")]);
 			if (!alive) return;
 			rootLine.textContent = data.error ? `${data.error}: ${data.root}` : data.root;
+			cardsCtl?.abort(); cardsCtl = new AbortController();
+			const sig = cardsCtl.signal;
 			list.replaceChildren();
 			for (const c of data.courses) {
 				const card = el("div", undefined, list, "cp-card");
@@ -66,11 +84,15 @@ export function activate(ctx) {
 				const job = [...jobs].reverse().find((j) => j.courseId === c.id);
 				if (job && (job.status === "running" || c.stage !== "active")) el("div", `${job.kind}: ${job.status}${job.status === "running" ? " (started " + new Date(job.startedAt).toLocaleTimeString() + ")" : ""}`, card, "cp-muted");
 				if (c.lessons.length) el("div", c.next ? `Next: ${c.next.id} — ${c.next.title} (${c.next.status})` : "All lessons passed", card);
-				if (c.stage === "active") lessonRows(card, c, lessonSessions.filter((s) => s.course === c.id && s.exists));
-				const resume = { research: `Research is running or done for ${c.id}. If research/report.md exists, continue to Grill.`, grill: `Research is done for ${c.id}; continue to Grill.`, confirm: `The plan for ${c.id} is written; continue to Confirm.` }[c.stage];
+				if (c.stage === "active") lessonRows(card, c, lessonSessions.filter((s) => s.course === c.id && s.exists), sig);
+				const resume = { research: `Resume planning course ${c.id}. Research is running or done; if research/report.md exists, continue to Grill.`,
+					grill: `Resume planning course ${c.id}. Research is done; continue to Grill.`,
+					confirm: `Resume planning course ${c.id}. The plan is written; continue to Confirm.` }[c.stage];
 				if (resume) {
-					const b = el("button", "Continue planning", card);
-					b.onclick = () => { draft = resume; syncComposer(); composerBox.scrollIntoView({ behavior: "smooth" }); };
+					const actions = el("div", undefined, card, "cp-actions");
+					const researching = job?.status === "running";
+					hostButton(actions, researching ? "Research still running…" : "Continue planning in a session",
+						() => openNewSession(`Plan: ${c.title} (continue)`, "bindPlanner", { request: resume }), sig, { disabled: researching });
 				}
 			}
 			if (!data.courses.length && !data.error) el("p", "No courses yet.", list, "cp-muted");
@@ -85,7 +107,9 @@ export function activate(ctx) {
 		});
 
 		// ---- lessons: start a seeded session, finish with a reference sheet ----
-		const lessonRows = (card, c, sessions) => {
+		// Every lesson gets buttons: Start (or Revisit once passed); with a linked
+		// session also Open, Mark taught, Mark passed and New session.
+		const lessonRows = (card, c, sessions, sig) => {
 			const rows = el("div", undefined, card, "cp-lessons");
 			for (const l of c.lessons) {
 				const row = el("div", undefined, rows, "cp-lesson");
@@ -93,20 +117,18 @@ export function activate(ctx) {
 				el("span", ` · ${l.status}`, row, "cp-muted");
 				const linked = sessions.filter((s) => s.lesson === l.id).at(-1);
 				const actions = el("span", undefined, row, "cp-actions");
-				const btn = (label, fn) => { const b = el("button", label, actions); b.type = "button"; b.onclick = guarded(async () => { b.disabled = true; try { await fn(); } finally { if (alive) b.disabled = false; } }); return b; };
+				const start = async () => {
+					const { title } = await ctx.call("lessonTitle", { courseId: c.id, lessonId: l.id });
+					await openNewSession(title, "bindLesson", { courseId: c.id, lessonId: l.id });
+				};
+				const isNext = c.next?.id === l.id;
 				if (linked) {
-					btn("Open", async () => ctx.app.openSession(linked.chatId));
-					btn("Mark taught", async () => finish(linked, false));
-					btn("Mark passed", async () => finish(linked, true));
-				} else if (c.next?.id === l.id) {
-					btn(`Start ${l.id}`, async () => {
-						const { title } = await ctx.call("lessonTitle", { courseId: c.id, lessonId: l.id });
-						const res = await fetch("/api/chats", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title }) });
-						if (!res.ok) throw new Error(`Could not create the lesson session (HTTP ${res.status})`);
-						const { id } = await res.json();
-						await ctx.call("bindLesson", { courseId: c.id, lessonId: l.id, chatId: id });
-						ctx.app.openSession(id);
-					});
+					hostButton(actions, "Open", async () => ctx.app.openSession(linked.chatId), sig);
+					hostButton(actions, "Mark taught", () => finish(linked, false), sig, { variant: "outline" });
+					hostButton(actions, "Mark passed", () => finish(linked, true), sig, { variant: "outline" });
+					hostButton(actions, "New session", start, sig, { variant: "ghost" });
+				} else {
+					hostButton(actions, l.status.startsWith("passed") ? "Revisit" : `Start ${l.id}`, start, sig, { variant: isNext ? "default" : "outline" });
 				}
 			}
 		};
@@ -222,18 +244,19 @@ export function activate(ctx) {
 		const loadAgents = guarded(async (preferred) => {
 			const agents = await ctx.call("agents");
 			if (!alive) return;
-			pick.replaceChildren();
-			for (const a of agents) { const o = el("option", `${a.id.slice(0, 8)} · ${a.status}`, pick); o.value = a.id; }
+			agentOptions = agents.map((a) => ({ value: a.id, label: `${a.id.slice(0, 8)} · ${a.status}` }));
 			selected = preferred ?? selected ?? agents.at(-1)?.id ?? null;
-			if (selected) { pick.value = selected; await refresh(); }
+			pick.update({ options: agentOptions, value: selected ?? "", disabled: !agentOptions.length });
+			if (selected) await refresh();
 			else { status.textContent = "Pick a model and create a planner conversation."; syncComposer(); }
 		});
-		create.onclick = guarded(async () => {
+		ctx.ui.mountButton(createBox, { label: "New planner conversation", size: "sm", onClick: guarded(async () => {
 			if (!model) throw new Error("Choose a configured model first");
 			const snap = await ctx.call("create", { model: { ...model, ...(thinkingLevel !== undefined ? { thinkingLevel } : {}) } });
 			await loadAgents(snap.id);
-		});
-		pick.onchange = () => { selected = pick.value; pending.dataset.calls = ""; void refresh(); };
+		}) }, { signal });
+		const pick = ctx.ui.mountSelect(pickBox, { label: "Planner conversation", value: "", options: [], disabled: true,
+			onChange: (v) => { selected = v; pick.update({ value: v }); pending.dataset.calls = ""; void refresh(); } }, { signal });
 
 		const props = () => ({
 			composer: {
