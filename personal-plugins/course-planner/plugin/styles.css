@@ -6,10 +6,12 @@
 .course-planner .cp-error { color: var(--lh-error); margin: 0; }
 .course-planner .cp-pane[hidden] { display: none; }
 .course-planner .cp-pane { display: grid; gap: 12px; align-content: start; }
-.course-planner .cp-split { grid-template-columns: minmax(220px, 300px) 1fr; align-items: start; }
-.course-planner .cp-list { display: grid; gap: 4px; border-right: 1px solid var(--border); padding-right: 12px; }
+.course-planner .cp-split { grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); align-items: start; }
+.course-planner .cp-list { display: grid; gap: 4px; border-right: 1px solid var(--border); padding-right: 12px; min-width: 0; }
 .course-planner .cp-group { font-size: 0.75em; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted-foreground); margin-top: 8px; }
-.course-planner .cp-course-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.course-planner .cp-course-row { display: grid; gap: 2px; justify-items: start; min-width: 0; margin-bottom: 4px; }
+.course-planner .cp-course-row > .cp-btn { max-width: 100%; overflow: hidden; }
+.course-planner .cp-badges { display: inline-flex; gap: 4px; padding-left: 8px; }
 .course-planner .cp-row, .course-planner .cp-lesson { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .course-planner .cp-grow { flex: 1 1 320px; min-width: 0; }
 .course-planner .cp-actions { display: inline-flex; gap: 6px; margin-left: auto; }

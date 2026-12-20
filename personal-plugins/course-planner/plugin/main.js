@@ -41,7 +41,6 @@ export function activate(ctx) {
 			parent.append(n);
 			return n;
 		};
-		el("h1", "Courses");
 		const rootLine = el("p", "", container, "cp-muted");
 		const error = el("p", "", container, "cp-error"); error.setAttribute("role", "alert");
 		const status = el("p", "", container, "cp-muted");
@@ -196,9 +195,10 @@ export function activate(ctx) {
 				el("div", g, courseList, "cp-group");
 				for (const c of members) {
 					const row = el("div", undefined, courseList, "cp-course-row");
-					hostButton(row, c.title, () => selectCourse(c.id), sig, { variant: c.id === selected ? "secondary" : "ghost" });
-					badge(row, c.stage === "active" ? `${c.passed}/${c.total} passed` : c.stage, undefined, sig);
-					if (lastJob(c.id)?.status === "running") badge(row, "running", BADGE.warning, sig);
+					hostButton(row, c.title, () => selectCourse(c.id), sig, { variant: c.id === selected ? "secondary" : "ghost", title: c.title });
+					const badges = el("span", undefined, row, "cp-badges");
+					badge(badges, c.stage === "active" ? `${c.passed}/${c.total} passed` : c.stage, undefined, sig);
+					if (lastJob(c.id)?.status === "running") badge(badges, "running", BADGE.warning, sig);
 				}
 			}
 			if (!state.data.courses.length && !state.data.error) el("p", "No courses yet. Plan one in the Plan tab.", courseList, "cp-muted");
@@ -256,7 +256,7 @@ export function activate(ctx) {
 			el("h2", d.title, detail);
 			const meta = el("div", undefined, detail, "cp-row");
 			el("span", [d.kind, d.status, d.project && [d.project.repo, d.project.tasks.length ? `tasks ${d.project.tasks.join(", ")}` : ""].filter(Boolean).join(" · ")].filter(Boolean).join(" · "), meta, "cp-muted");
-			if (d.mission) el("p", d.mission, detail, "cp-mission");
+			if (d.mission) markdownBox(el("div", undefined, detail, "cp-mission"), d.mission, sig);
 			if (c.stage !== "active") {
 				const row = el("div", undefined, detail, "cp-row");
 				badge(row, `planning: ${c.stage}`, undefined, sig);

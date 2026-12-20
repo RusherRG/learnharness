@@ -308,14 +308,21 @@ function courseDetail(courseId) {
 	const planFile = path.join(dir, "plan.md");
 	const planText = fs.existsSync(planFile) ? fs.readFileSync(planFile, "utf8") : "";
 	const sheets = listMd(path.join(dir, "lessons"));
+	// A field can run on over indented lines (a numbered Check list): the pane shows all of it.
+	const full = (id, name, first) => {
+		const block = planText.match(new RegExp(`^## ${id} — .+\\n([\\s\\S]*?)(?=^## L\\d\\d — |(?![\\s\\S]))`, "m"))?.[1] ?? "";
+		const more = block.match(new RegExp(`^- \\*\\*${name}:\\*\\* .*\\n((?:[ \\t]+\\S.*(?:\\n|$))*)`, "m"))?.[1] ?? "";
+		return [first, more.replace(/^[ \t]+/gm, "").trimEnd()].filter(Boolean).join("\n");
+	};
 	const lessons = parseLessons(planText).map((l) => {
 		const b = lessonBlock(planText, l.id);
 		const resolved = resolveSources(dir, b.sources);
-		return { id: l.id, title: l.title, status: l.status, goal: b.goal, prerequisites: b.prerequisites, sources: resolved.length ? resolved : (b.sources ? [b.sources] : []),
-			check: b.check, planTask: b.planTask, sheet: sheets.find((f) => f.startsWith(l.id.slice(1) + "-")) ?? null };
+		return { id: l.id, title: l.title, status: l.status, goal: full(l.id, "Goal", b.goal), prerequisites: full(l.id, "Prerequisites", b.prerequisites), sources: resolved.length ? resolved : (b.sources ? [b.sources] : []),
+			check: full(l.id, "Check", b.check), planTask: b.planTask, sheet: sheets.find((f) => f.startsWith(l.id.slice(1) + "-")) ?? null };
 	});
 	const brief = path.join(dir, "brief.md");
-	const mission = fs.existsSync(brief) ? (fs.readFileSync(brief, "utf8").match(/^\*\*Mission:\*\* (.+)$/m)?.[1]?.trim() ?? "") : "";
+	// The mission can run on as a list: take everything up to the next "**Field:**" line or heading.
+	const mission = fs.existsSync(brief) ? (fs.readFileSync(brief, "utf8").match(/^\*\*Mission:\*\* ([\s\S]*?)(?=^\*\*[^*\n]+:\*\*|^#|(?![\s\S]))/m)?.[1]?.trim() ?? "") : "";
 	return {
 		id: courseId, title: course.title ?? courseId, kind: course.kind ?? "topic", status: course.status, stage: stageOf(dir, course),
 		project: course.kind === "project" && course.project ? { repo: course.project.repo ?? "", plan: course.project.plan ?? "", tasks: course.project.tasks ?? [] } : null,

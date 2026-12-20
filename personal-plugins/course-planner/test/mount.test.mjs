@@ -114,6 +114,9 @@ for (const view of views) {
 		// The Course action's focus hint is taken on the first load and switches the tab.
 		if (latest.get("mountSegmentedControl")?.value !== "plan") throw new Error(`focus hint not applied: tab ${latest.get("mountSegmentedControl")?.value}`);
 		console.log("focus ok");
+		// The Tasks tab counts open tasks only (one open, one proposed in the replies).
+		const tasksLabel = latest.get("mountSegmentedControl")?.options.find((o) => o.value === "tasks")?.label;
+		if (tasksLabel !== "Tasks (1)") throw new Error(`tasks tab label: ${tasksLabel}`);
 	}
 	if (typeof cleanup === "function") cleanup();
 	ac.abort();

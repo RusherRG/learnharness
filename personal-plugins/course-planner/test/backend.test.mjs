@@ -83,7 +83,13 @@ try {
 	const d = await call("courseDetail", { courseId: "demo-course" });
 	assert.equal(d.title, "Demo course");
 	assert.equal(d.mission, "learn demo");
+	fs.writeFileSync(path.join(course, "brief.md"), "# Demo brief\n\n**Mission:** Do two things:\n- one;\n- two.\n**Done when:** x\n");
+	assert.equal((await call("courseDetail", { courseId: "demo-course" })).mission, "Do two things:\n- one;\n- two.");
 	assert.deepEqual(d.lessons[0], { id: "L01", title: "First", status: "todo", goal: "g", prerequisites: "none", sources: ["1. a"], check: "c", planTask: "none", sheet: "01-first.md" });
+	const planNow = fs.readFileSync(path.join(course, "plan.md"), "utf8");
+	fs.writeFileSync(path.join(course, "plan.md"), planNow.replace("- **Check:** c\n", "- **Check:** c:\n  1. one\n  2. two\n"));
+	assert.equal((await call("courseDetail", { courseId: "demo-course" })).lessons[0].check, "c:\n1. one\n2. two");
+	fs.writeFileSync(path.join(course, "plan.md"), planNow);
 	assert.deepEqual(d.files, { brief: true, report: true, proposals: ["2026-12-19.md", "2026-12-18.md"] });
 
 	// readCourseFile: allowlisted names only, contained by realpath, capped at 512 KiB.
