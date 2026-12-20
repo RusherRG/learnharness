@@ -35,7 +35,8 @@ const validate = (name, props) => {
 	const fn = validators[`validate${name.replace(/^mount/, "")}`];
 	if (fn) { try { fn(props); } catch (e) { throw new Error(`${name}: ${e.message} ${JSON.stringify(props, (k, v) => (typeof v === "function" ? undefined : v))}`); } }
 };
-const widget = (name, props) => ({ update(next) { props = { ...props, ...next }; validate(name, props); }, dispose() {} });
+const latest = new Map(); // widget name -> props after its last update
+const widget = (name, props) => ({ update(next) { props = { ...props, ...next }; validate(name, props); latest.set(name, props); }, dispose() {} });
 const buttons = []; // labels of every host button mounted
 const clicks = new Map(); // label -> onClick of the last button mounted with it
 // Private routes the view calls with fetch: record each call, answer like the app.
@@ -58,14 +59,15 @@ const detail = { id: "c", title: "C", kind: "project", status: "active", stage: 
 	files: { brief: true, report: true, proposals: ["2026-12-19.md"] } };
 const tasks = [{ course: "c", title: "C", tasks: [{ lesson: "L01", title: "Learn C: L01 t", status: "open", pendingDone: false },
 	{ lesson: "L02", title: "Learn C: L02 u", status: "proposed", pendingDone: false }] }];
-const replies = { courses: { root: "/x", courses: [course, planning] }, jobs: [], lessonSessions: [], tasks, courseDetail: detail, takeFocus: null,
-	readCourseFile: { name: "brief.md", text: "# B", truncated: false },
+const replies = { courses: { root: "/x", courses: [course, planning] }, jobs: [], lessonSessions: [], tasks, courseDetail: detail, takeFocus: { tab: "plan", courseId: "c" },
+	readCourseFile: { name: "brief.md", text: "# B", truncated: false }, boundChats: ["s1"],
 	mocks: [{ date: "2026-12-19", problem: "X (1k QPS)", score: "3 / 4, hire", scorecard: "2026-12-19-x.md", chatId: "m1", exists: true }],
 	lessonTitle: { title: "C · L01 t" }, plannerSessions: [{ chatId: "pl1", courseId: "p", request: "plan p", at: "2026-12-20", exists: true }], bindLesson: { ok: true }, folderFor: { courseId: "c", folderId: null, name: "C" }, setFolder: { ok: true }, filed: { ok: true }, toFile: [] };
 const panels = [];
 const segmented = []; // props of every segmented control mounted
+const actions = [], placements = [];
 const ctx = {
-	registerView: (v) => views.push(v), registerAction() {}, placeAction() {},
+	registerView: (v) => views.push(v), registerAction: (a) => actions.push(a), placeAction: (p) => placements.push(p), refreshActions() {},
 	registerSidePanel: (panel) => { panels.push(panel); return { open() {}, dispose() {} }; },
 	ui: new Proxy({}, { get: (_t, name) => (_box, props, options) => {
 		if (name === "mountButton") { buttons.push(props.label); clicks.set(props.label, props.onClick); }
@@ -83,6 +85,14 @@ const ctx = {
 const mod = await import(pathToFileURL(mainPath).href);
 mod.activate(ctx);
 if (!views.length) throw new Error("activate() registered no views");
+// The Course top-bar action: enabled only on sessions the plugin bound.
+await new Promise((r) => setTimeout(r, 10));
+const courseAction = actions.find((a) => a.id === "course");
+if (!courseAction || typeof courseAction.disabled !== "function") throw new Error("no Course action with a disabled predicate");
+const on = (sessionId) => !courseAction.disabled({ placement: "top-bar", surface: "session", sessionId, kind: "teaching" });
+if (on("s2") || !on("s1")) throw new Error(`Course action enabled wrongly: s1=${on("s1")} s2=${on("s2")}`);
+if (!placements.some((p) => p.actionId === "course" && p.location === "top-bar")) throw new Error("Course action is not placed in the top bar");
+console.log("course action ok");
 for (const view of views) {
 	const ac = new AbortController();
 	const root = node();
@@ -101,6 +111,9 @@ for (const view of views) {
 		if (!fetched.some((f) => f.body?.action === "create-folder" && f.body.name === "C" && f.body.parentId === null))
 			throw new Error("Start L01 did not create the course folder");
 		console.log("filing ok");
+		// The Course action's focus hint is taken on the first load and switches the tab.
+		if (latest.get("mountSegmentedControl")?.value !== "plan") throw new Error(`focus hint not applied: tab ${latest.get("mountSegmentedControl")?.value}`);
+		console.log("focus ok");
 	}
 	if (typeof cleanup === "function") cleanup();
 	ac.abort();

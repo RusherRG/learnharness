@@ -27,6 +27,9 @@ export function activate(ctx) {
 		}
 		mk("p", "Synced at the Mon/Fri review · approve in Claude Code", parent, "cp-muted");
 	};
+	// Sessions this plugin bound (lesson, planner, mock): the Course action is enabled on them.
+	let bound = new Set();
+	const loadBound = async () => { bound = new Set(await ctx.call("boundChats")); ctx.refreshActions(); };
 	ctx.registerView({ id: "courses", name: "Courses", mount(container, signal) {
 		let alive = !signal.aborted, pollTimer = null;
 		signal.addEventListener("abort", () => { alive = false; }, { once: true });
@@ -98,6 +101,7 @@ export function activate(ctx) {
 		const openNewSession = async (title, bindOp, bindArgs, courseId) => {
 			const { id } = await api("POST", "/api/chats", { title });
 			await ctx.call(bindOp, { ...bindArgs, chatId: id });
+			await loadBound();
 			if (courseId) await fileSession(id, courseId);
 			ctx.app.openSession(id);
 		};
@@ -361,7 +365,23 @@ export function activate(ctx) {
 			fileSection(mocksBox, "Standing weaknesses", "interview-prep", "weaknesses.md", sig);
 		};
 
+		// ---- focus hint from the Course top-bar action (openView takes no parameters) ----
+		const applyFocus = (f) => {
+			if (!f) return;
+			showTab(f.tab);
+			if (!f.courseId) return;
+			selected = f.courseId; focusLesson = f.lessonId ?? null;
+			if (f.lessonId) openState.set(`lesson:${f.courseId}:${f.lessonId}`, true);
+			detailKey = "";
+		};
+		const takeFocusNow = guarded(async () => {
+			const f = await ctx.call("takeFocus");
+			if (!alive || !f) return;
+			applyFocus(f); renderList(); await renderDetail(true);
+		});
+
 		// ---- refresh ----
+		let firstLoad = true;
 		let paneCtl = null; // aborted on each re-render, disposing the panes' widgets
 		const refreshAll = guarded(async () => {
 			const [data, jobs, lessonSessions, planners, taskGroups, mocks] = await Promise.all(
@@ -369,6 +389,7 @@ export function activate(ctx) {
 			if (!alive) return;
 			state = { data, jobs, lessonSessions, planners, taskGroups, mocks };
 			rootLine.textContent = data.error ? `${data.error}: ${data.root}` : data.root;
+			if (firstLoad) { firstLoad = false; const f = await ctx.call("takeFocus"); if (!alive) return; applyFocus(f); }
 			if (!data.courses.some((c) => c.id === selected)) selected = ordered()[0]?.id ?? null;
 			paneCtl?.abort(); paneCtl = new AbortController();
 			const sig = paneCtl.signal;
@@ -384,6 +405,7 @@ export function activate(ctx) {
 
 		const offN = ctx.onNotification((ev) => {
 			if (ev.topic === "courses-changed" || ev.topic === "jobs-changed") void refreshAll();
+			if (ev.topic === "focus-changed") void takeFocusNow();
 		});
 		const offR = ctx.onResync(() => { void refreshAll(); });
 		void refreshAll();
@@ -411,4 +433,13 @@ export function activate(ctx) {
 	ctx.placeAction({ id: "session-tasks", actionId: "tasks", location: "top-bar", sessions: ["teaching"] });
 	ctx.registerAction({ id: "open", name: "Open courses", run: () => ctx.app.openView("courses") });
 	ctx.placeAction({ id: "sidebar-open", actionId: "open", location: "sidebar" });
+	// "Course" in a bound session's top bar: open the view on that session's course
+	// (lesson expanded), its planning entry, or the mocks. Disabled on other sessions.
+	ctx.registerAction({ id: "course", name: "Course",
+		disabled: (c) => !(c.surface === "session" && bound.has(c.sessionId)),
+		run: async (c) => { if (c.surface !== "session") return; await ctx.call("focusFor", { chatId: c.sessionId }); ctx.app.openView("courses"); } });
+	ctx.placeAction({ id: "session-course", actionId: "course", location: "top-bar", sessions: ["teaching"] });
+	void loadBound();
+	ctx.onNotification((ev) => { if (ev.topic === "courses-changed") void loadBound(); });
+	ctx.onResync(() => { void loadBound(); });
 }
