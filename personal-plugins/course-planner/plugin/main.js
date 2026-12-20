@@ -48,6 +48,49 @@ export function activate(ctx) {
 			if (!alive) return;
 			try { await fn(...args); } catch (e) { if (alive) error.textContent = e instanceof Error ? e.message : String(e); }
 		};
+		// ---- private routes (guarded by the fork's tests/personal-*.test.ts); browser-side only ----
+		const api = async (method, url, body) => {
+			const res = await fetch(url, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+			const data = await res.json().catch(() => ({}));
+			if (!res.ok) throw new Error(`${method} ${url}: HTTP ${res.status} ${data.error ?? ""}`.trim());
+			return data;
+		};
+		// Each course's sessions live in one top-level sidebar folder. create-folder is not
+		// idempotent, so the id is stored in the backend; a stale id (folder deleted by hand)
+		// falls back to adopting a folder with the course's name, then to creating one.
+		const folderLocks = new Map(); // courseId -> in-flight promise (double-click guard)
+		const ensureCourseFolder = (courseId) => {
+			if (folderLocks.has(courseId)) return folderLocks.get(courseId);
+			const p = (async () => {
+				const { folderId, name } = await ctx.call("folderFor", { courseId });
+				const { organization } = await api("GET", "/api/graph/sources");
+				if (folderId && organization.folders.some((f) => f.id === folderId)) return folderId;
+				const adopt = organization.folders.find((f) => f.parentId === null && f.name === name);
+				const id = adopt ? adopt.id : (await api("POST", "/api/graph/sources", { action: "create-folder", name, parentId: null })).createdFolderId;
+				await ctx.call("setFolder", { courseId, folderId: id });
+				return id;
+			})().finally(() => folderLocks.delete(courseId));
+			folderLocks.set(courseId, p);
+			return p;
+		};
+		const fileSession = async (chatId, courseId, title) => {
+			if (title) await api("PUT", `/api/chats/${encodeURIComponent(chatId)}`, { title });
+			const parentId = await ensureCourseFolder(courseId);
+			await api("POST", "/api/graph/sources", { action: "move", kind: "source", id: chatId, parentId });
+			await ctx.call("filed", { chatId });
+		};
+		// Planner sessions are queued by their write_brief; file them on the next refresh.
+		let filing = false;
+		const fileQueued = async () => {
+			if (filing || !alive) return;
+			filing = true;
+			try {
+				for (const q of await ctx.call("toFile")) {
+					try { await fileSession(q.chatId, q.courseId, q.title); }
+					catch (e) { if (alive) error.textContent = `Could not file a session into its course folder: ${e instanceof Error ? e.message : String(e)}`; }
+				}
+			} finally { filing = false; }
+		};
 		const list = el("div", undefined, container, "cp-courses");
 		el("h2", "Tasks");
 		const tasksBox = el("div", undefined, container, "cp-tasks");
@@ -65,11 +108,12 @@ export function activate(ctx) {
 		const btnBox = el("div", undefined, sessionRow);
 		// One way to start any course session: create it (private POST /api/chats),
 		// link it in the backend, then open it with the public openSession.
-		const openNewSession = async (title, bindOp, bindArgs) => {
-			const res = await fetch("/api/chats", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title }) });
-			if (!res.ok) throw new Error(`Could not create a session (HTTP ${res.status})`);
-			const { id } = await res.json();
+		// With a courseId the session is filed into that course's folder first, before it
+		// opens (moving before openSession may let the sidebar show it filed at once).
+		const openNewSession = async (title, bindOp, bindArgs, courseId) => {
+			const { id } = await api("POST", "/api/chats", { title });
 			await ctx.call(bindOp, { ...bindArgs, chatId: id });
+			if (courseId) await fileSession(id, courseId);
 			ctx.app.openSession(id);
 		};
 		// Host button that disables itself while its action runs.
@@ -131,7 +175,7 @@ export function activate(ctx) {
 			if (!data.courses.length && !data.error) el("p", "No courses yet.", list, "cp-muted");
 			renderTasks(tasksBox, await ctx.call("tasks"), sig, () => loadCourses());
 			mockRow.replaceChildren(); mocksBox.replaceChildren();
-			hostButton(mockRow, "Start a system design mock", () => openNewSession("Mock: system design", "bindInterview", {}), sig);
+			hostButton(mockRow, "Start a system design mock", () => openNewSession("Mock: system design", "bindInterview", {}, "interview-prep"), sig);
 			for (const m of await ctx.call("interviews")) el("div", `${m.date} · ${m.problem} · ${m.score}`, mocksBox, "cp-muted");
 			jobsLine.replaceChildren();
 			for (const j of jobs.filter((x) => x.status !== "succeeded").slice(-3)) {
@@ -141,6 +185,7 @@ export function activate(ctx) {
 			const running = jobs.some((j) => j.status === "running");
 			if (running && !pollTimer) pollTimer = setInterval(() => void loadCourses(), 15_000);
 			if (!running && pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+			void fileQueued();
 		});
 
 		// ---- lessons: start a seeded session, finish with a reference sheet ----
@@ -156,7 +201,7 @@ export function activate(ctx) {
 				const actions = el("span", undefined, row, "cp-actions");
 				const start = async () => {
 					const { title } = await ctx.call("lessonTitle", { courseId: c.id, lessonId: l.id });
-					await openNewSession(title, "bindLesson", { courseId: c.id, lessonId: l.id });
+					await openNewSession(title, "bindLesson", { courseId: c.id, lessonId: l.id }, c.id);
 				};
 				const isNext = c.next?.id === l.id;
 				if (linked) {

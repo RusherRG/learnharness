@@ -32,19 +32,32 @@ const validate = (name, props) => {
 };
 const widget = (name, props) => ({ update(next) { props = { ...props, ...next }; validate(name, props); }, dispose() {} });
 const buttons = []; // labels of every host button mounted
+const clicks = new Map(); // label -> onClick of the last button mounted with it
+// Private routes the view calls with fetch: record each call, answer like the app.
+const fetched = [];
+globalThis.fetch = async (url, init = {}) => {
+	const method = init.method ?? "GET";
+	const body = init.body ? JSON.parse(init.body) : null;
+	fetched.push({ url, method, body });
+	const json = url === "/api/chats" ? { id: "chat-1", title: body.title }
+		: url === "/api/graph/sources" && method === "GET" ? { organization: { version: 1, folders: [], placements: {} }, sources: [] }
+		: body?.action === "create-folder" ? { createdFolderId: "folder_x" } : {};
+	return { ok: true, status: 200, json: async () => json };
+};
 const views = [];
 const course = { id: "c", title: "C", kind: "project", status: "active", stage: "active",
 	lessons: [{ id: "L01", title: "t", status: "todo" }], next: { id: "L01", title: "t", status: "todo" } };
 const planning = { id: "p", title: "P", kind: "topic", status: "planning", stage: "grill", lessons: [], next: null };
 const tasks = [{ course: "c", title: "C", tasks: [{ lesson: "L01", title: "Learn C: L01 t", status: "open", pendingDone: false },
 	{ lesson: "L02", title: "Learn C: L02 u", status: "proposed", pendingDone: false }] }];
-const replies = { courses: { root: "/x", courses: [course, planning] }, jobs: [], lessonSessions: [], agents: [], tasks, interviews: [{ date: "2026-12-19", problem: "X (1k QPS)", score: "3 / 4, hire" }] };
+const replies = { courses: { root: "/x", courses: [course, planning] }, jobs: [], lessonSessions: [], agents: [], tasks, interviews: [{ date: "2026-12-19", problem: "X (1k QPS)", score: "3 / 4, hire" }],
+	lessonTitle: { title: "C · L01 t" }, bindLesson: { ok: true }, folderFor: { courseId: "c", folderId: null, name: "C" }, setFolder: { ok: true }, filed: { ok: true }, toFile: [] };
 const panels = [];
 const ctx = {
 	registerView: (v) => views.push(v), registerAction() {}, placeAction() {},
 	registerSidePanel: (panel) => { panels.push(panel); return { open() {}, dispose() {} }; },
 	ui: new Proxy({}, { get: (_t, name) => (_box, props) => {
-		if (name === "mountButton") buttons.push(props.label);
+		if (name === "mountButton") { buttons.push(props.label); clicks.set(props.label, props.onClick); }
 		validate(name, props);
 		return widget(name, props);
 	} }),
@@ -60,6 +73,16 @@ for (const view of views) {
 	const ac = new AbortController();
 	const cleanup = view.mount(node(), ac.signal);
 	await new Promise((r) => setTimeout(r, 50)); // let the initial loads settle
+	if (view.id === "courses") {
+		// Starting a lesson creates its session, then files it into the course's folder.
+		await clicks.get("Start L01")();
+		const move = fetched.find((f) => f.body?.action === "move");
+		if (!move || move.body.id !== "chat-1" || move.body.parentId !== "folder_x" || move.body.kind !== "source")
+			throw new Error(`Start L01 did not file its session: ${JSON.stringify(fetched)}`);
+		if (!fetched.some((f) => f.body?.action === "create-folder" && f.body.name === "C" && f.body.parentId === null))
+			throw new Error("Start L01 did not create the course folder");
+		console.log("filing ok");
+	}
 	if (typeof cleanup === "function") cleanup();
 	ac.abort();
 	console.log(`mounted ${view.id}`);
