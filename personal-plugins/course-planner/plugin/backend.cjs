@@ -279,6 +279,68 @@ function resolveSources(dir, sourcesField) {
 	return nums.map((n) => sources.match(new RegExp(`^${n}\\. (.+)$`, "m"))?.[0]).filter(Boolean);
 }
 
+// ---------- read-only views of course files (the Courses view) ----------
+
+const FIXED_FILES = new Set(["course.yaml", "brief.md", "plan.md", "research/report.md", "weaknesses.md"]);
+const LISTED_DIRS = new Set(["lessons", "proposals", "scorecards"]);
+const MAX_FILE = 512 * 1024;
+const listMd = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /^[\w.-]+\.md$/.test(f) && !f.startsWith(".")).sort() : []);
+
+/** One course file by allowlisted name: never a free path; contained by realpath; capped. */
+function readCourseFile(courseId, name) {
+	const dir = courseDir(courseId);
+	const refuse = () => { throw new Error(`Not a course file: ${name}`); };
+	const parts = typeof name === "string" ? name.split("/") : [];
+	const listed = parts.length === 2 && LISTED_DIRS.has(parts[0]) && listMd(path.join(dir, parts[0])).includes(parts[1]);
+	if (!FIXED_FILES.has(name) && !listed) refuse();
+	const file = path.join(dir, name);
+	if (!fs.existsSync(file)) refuse();
+	const real = fs.realpathSync(file);
+	if (!real.startsWith(fs.realpathSync(dir) + path.sep) || !fs.statSync(real).isFile()) refuse();
+	const buf = fs.readFileSync(real);
+	return { name, text: buf.subarray(0, MAX_FILE).toString("utf8"), truncated: buf.length > MAX_FILE };
+}
+
+/** Everything the detail pane shows for one course, read-only. */
+function courseDetail(courseId) {
+	const dir = courseDir(courseId);
+	const course = parseCourseYaml(fs.readFileSync(path.join(dir, "course.yaml"), "utf8"));
+	const planFile = path.join(dir, "plan.md");
+	const planText = fs.existsSync(planFile) ? fs.readFileSync(planFile, "utf8") : "";
+	const sheets = listMd(path.join(dir, "lessons"));
+	const lessons = parseLessons(planText).map((l) => {
+		const b = lessonBlock(planText, l.id);
+		const resolved = resolveSources(dir, b.sources);
+		return { id: l.id, title: l.title, status: l.status, goal: b.goal, prerequisites: b.prerequisites, sources: resolved.length ? resolved : (b.sources ? [b.sources] : []),
+			check: b.check, planTask: b.planTask, sheet: sheets.find((f) => f.startsWith(l.id.slice(1) + "-")) ?? null };
+	});
+	const brief = path.join(dir, "brief.md");
+	const mission = fs.existsSync(brief) ? (fs.readFileSync(brief, "utf8").match(/^\*\*Mission:\*\* (.+)$/m)?.[1]?.trim() ?? "") : "";
+	return {
+		id: courseId, title: course.title ?? courseId, kind: course.kind ?? "topic", status: course.status, stage: stageOf(dir, course),
+		project: course.kind === "project" && course.project ? { repo: course.project.repo ?? "", plan: course.project.plan ?? "", tasks: course.project.tasks ?? [] } : null,
+		mission, lessons,
+		files: { brief: fs.existsSync(brief), report: fs.existsSync(path.join(dir, "research", "report.md")), proposals: listMd(path.join(dir, "proposals")).reverse() },
+	};
+}
+
+/** Every mock in interview-prep/weaknesses.md, newest first, with its scorecard and session. */
+function mockHistory(dir) {
+	const w = path.join(dir, "weaknesses.md");
+	if (!fs.existsSync(w)) return [];
+	const out = [];
+	for (const block of fs.readFileSync(w, "utf8").split(/^(?=## )/m)) {
+		const head = block.match(/^## (\S+) · system design · (.+)$/m);
+		if (!head) continue;
+		const score = block.match(/^- \*\*Score:\*\* (.+?)(?: · hints .*)?$/m)?.[1] ?? "";
+		const file = block.match(/^- \*\*Scorecard:\*\* scorecards\/([\w.-]+\.md)$/m)?.[1] ?? null;
+		const sheet = file && path.join(dir, "scorecards", file);
+		const chatId = sheet && fs.existsSync(sheet) ? (fs.readFileSync(sheet, "utf8").match(/\*\*Session:\*\* (\S+)/)?.[1] ?? null) : null;
+		out.push({ date: head[1], problem: head[2].trim(), score, scorecard: file, chatId });
+	}
+	return out.reverse();
+}
+
 /** For a project course: the plan task's heading and its first unchecked step. */
 function projectTask(course, planTaskField) {
 	const n = planTaskField.match(/Task (\d+)/)?.[1];
@@ -564,7 +626,35 @@ exports.activate = (ctx) => {
 			.map(([chatId, b]) => ({ chatId, courseId: b.courseId ?? null, request: b.request, at: b.at, exists: live.has(chatId) }));
 	});
 	ctx.handle("boundChats", () => Object.keys(bindings));
-	ctx.handle("courses", () => listCourses());
+	// Course rows with progress for the list: passed / total, and started (any lesson
+	// taught or passed, or any lesson session that still exists).
+	ctx.handle("courses", () => {
+		const data = listCourses();
+		const live = new Set(ctx.learning.listSessions().map((s) => s.id));
+		const withSession = new Set(Object.entries(bindings).filter(([id, b]) => b.mode === "lesson" && live.has(id)).map(([, b]) => b.courseId ?? b.course));
+		return { ...data, courses: data.courses.map((c) => ({ ...c,
+			passed: c.lessons.filter((l) => l.status.startsWith("passed")).length, total: c.lessons.length,
+			started: withSession.has(c.id) || c.lessons.some((l) => /^(taught|passed)/.test(l.status)) })) };
+	});
+	ctx.handle("courseDetail", (v) => courseDetail(input(v).courseId));
+	ctx.handle("readCourseFile", (v) => { const x = input(v); return readCourseFile(x.courseId, x.name); });
+	ctx.handle("mocks", () => {
+		const live = new Set(ctx.learning.listSessions().map((s) => s.id));
+		return mockHistory(INTERVIEW_DIR()).map((m) => ({ ...m, exists: !!m.chatId && live.has(m.chatId) }));
+	});
+	// Focus hint for the "Course" top-bar action: ctx.app.openView takes no parameters,
+	// so the action stores where to land and the view takes it once on mount.
+	let focus = null;
+	ctx.handle("focusFor", (v) => {
+		const b = bindings[str(input(v).chatId, "chatId", 100)];
+		focus = !b ? null
+			: b.mode === "lesson" ? { tab: "courses", courseId: b.courseId ?? b.course, lessonId: b.lesson }
+			: b.mode === "planner" ? { tab: "plan", ...(b.courseId ? { courseId: b.courseId } : {}) }
+			: { tab: "mocks" };
+		if (focus) ctx.events.emit("focus-changed");
+		return focus;
+	});
+	ctx.handle("takeFocus", () => { const f = focus; focus = null; return f; });
 	ctx.handle("jobs", () => jobs.list());
 	ctx.handle("bindPlanner", (v) => {
 		const x = input(v);

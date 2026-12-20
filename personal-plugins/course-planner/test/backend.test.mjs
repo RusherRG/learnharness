@@ -69,6 +69,55 @@ try {
 	await call("bindPlanner", { chatId: "chat-resume", request: "Resume planning course demo-course.", courseId: "demo-course" });
 	assert.ok((await call("toFile")).some((q) => q.chatId === "chat-resume" && q.courseId === "demo-course" && q.title === "Plan: Demo course"));
 
+	// ---- Phase 2 readers ----
+	// Course list rows carry progress: passed / total / started (a live lesson session counts).
+	const row = (await call("courses")).courses.find((c) => c.id === "demo-course");
+	assert.deepEqual({ passed: row.passed, total: row.total, started: row.started }, { passed: 0, total: 1, started: true });
+
+	// courseDetail: lesson fields, resolved sources, reference sheet, files.
+	fs.mkdirSync(path.join(course, "lessons"));
+	fs.writeFileSync(path.join(course, "lessons", "01-first.md"), "# L01 — First\n");
+	fs.mkdirSync(path.join(course, "proposals"));
+	fs.writeFileSync(path.join(course, "proposals", "2026-12-18.md"), "| id |\n");
+	fs.writeFileSync(path.join(course, "proposals", "2026-12-19.md"), "| id |\n");
+	const d = await call("courseDetail", { courseId: "demo-course" });
+	assert.equal(d.title, "Demo course");
+	assert.equal(d.mission, "learn demo");
+	assert.deepEqual(d.lessons[0], { id: "L01", title: "First", status: "todo", goal: "g", prerequisites: "none", sources: ["1. a"], check: "c", planTask: "none", sheet: "01-first.md" });
+	assert.deepEqual(d.files, { brief: true, report: true, proposals: ["2026-12-19.md", "2026-12-18.md"] });
+
+	// readCourseFile: allowlisted names only, contained by realpath, capped at 512 KiB.
+	fs.symlinkSync("/etc/hostname", path.join(course, "lessons", "02-evil.md"));
+	fs.writeFileSync(path.join(course, "secrets.md"), "x");
+	for (const bad of ["../x", "lessons/../course.yaml", "lessons/02-evil.md", "secrets.md", "lessons/missing.md", "/etc/passwd"]) {
+		await assert.rejects(async () => call("readCourseFile", { courseId: "demo-course", name: bad }), /Not a course file/, bad);
+	}
+	assert.deepEqual(await call("readCourseFile", { courseId: "demo-course", name: "lessons/01-first.md" }), { name: "lessons/01-first.md", text: "# L01 — First\n", truncated: false });
+	fs.writeFileSync(path.join(course, "research", "report.md"), "# R\n\n## Sources\n1. a\n" + "x".repeat(600 * 1024));
+	const big = await call("readCourseFile", { courseId: "demo-course", name: "research/report.md" });
+	assert.equal(big.truncated, true);
+	assert.equal(Buffer.byteLength(big.text), 512 * 1024);
+
+	// mocks: every weaknesses.md entry, newest first, with scorecard file and session id.
+	assert.deepEqual(await call("mocks"), []);
+	const ip = path.join(root, "interview-prep");
+	fs.mkdirSync(path.join(ip, "scorecards"), { recursive: true });
+	fs.writeFileSync(path.join(ip, "scorecards", "2026-12-20-url-shortener.md"), "# Mock\n\n**Date:** 2026-12-20 · **Level:** senior IC · **Session:** chat-lesson\n");
+	fs.writeFileSync(path.join(ip, "weaknesses.md"), "# Interview weaknesses\n\n## 2026-12-19 · system design · Old one\n- **Score:** 2 / 4, lean no · hints a 0\n- **Drill:** d\n\n## 2026-12-20 · system design · URL shortener (40k QPS)\n- **Score:** 3.1 / 4, hire · hints a 1\n- **Drill:** d\n- **Scorecard:** scorecards/2026-12-20-url-shortener.md\n");
+	assert.deepEqual(await call("mocks"), [
+		{ date: "2026-12-20", problem: "URL shortener (40k QPS)", score: "3.1 / 4, hire", scorecard: "2026-12-20-url-shortener.md", chatId: "chat-lesson", exists: true },
+		{ date: "2026-12-19", problem: "Old one", score: "2 / 4, lean no", scorecard: null, chatId: null, exists: false },
+	]);
+	assert.equal((await call("readCourseFile", { courseId: "interview-prep", name: "scorecards/2026-12-20-url-shortener.md" })).truncated, false);
+
+	// focus hints for the "Course" top-bar action: set by focusFor, taken once.
+	assert.deepEqual(await call("focusFor", { chatId: "chat-lesson" }), { tab: "courses", courseId: "demo-course", lessonId: "L01" });
+	assert.deepEqual(await call("takeFocus"), { tab: "courses", courseId: "demo-course", lessonId: "L01" });
+	assert.equal(await call("takeFocus"), null);
+	assert.deepEqual(await call("focusFor", { chatId: "chat-plan" }), { tab: "plan", courseId: "zz-new" });
+	assert.equal(await call("focusFor", { chatId: "nope" }), null);
+	assert.equal(await call("takeFocus"), null, "an unbound session leaves no hint");
+
 	console.log("backend ok");
 } finally {
 	fs.rmSync(tmp, { recursive: true, force: true });
