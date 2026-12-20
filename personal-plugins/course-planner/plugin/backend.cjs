@@ -269,10 +269,10 @@ function missionOf(briefText) {
 function lessonBlock(planText, lessonId) {
 	const m = planText.match(new RegExp(`^## ${lessonId} — (.+)\\n([\\s\\S]*?)(?=^## L\\d\\d — |(?![\\s\\S]))`, "m"));
 	if (!m) throw new Error(`Lesson ${lessonId} not found in plan.md`);
-	// A field's first line (minus a trailing "# comment"), plus any indented lines under it
-	// (a Check with a numbered list of questions), dedented.
+	// A field's first line (minus a trailing "# comment"; it may be empty), plus any indented
+	// lines under it (a Check with a numbered list of questions), dedented.
 	const field = (name) => {
-		const f = m[2].match(new RegExp(`^- \\*\\*${name}:\\*\\* (.+)$((?:\\n[ \\t]+\\S.*)*)`, "m"));
+		const f = m[2].match(new RegExp(`^- \\*\\*${name}:\\*\\*[ \\t]*(.*)$((?:\\n[ \\t]+\\S.*)*)`, "m"));
 		if (!f) return "";
 		return [f[1].replace(/\s+#.*$/, "").trim(), f[2].replace(/^\n/, "").replace(/^[ \t]+/gm, "").trimEnd()].filter(Boolean).join("\n");
 	};
@@ -686,10 +686,11 @@ exports.activate = (ctx) => {
 	ctx.handle("lessonTitle", (v) => {
 		const x = input(v);
 		const dir = courseDir(x.courseId);
-		const course = parseCourseYaml(fs.readFileSync(path.join(dir, "course.yaml"), "utf8"));
 		const l = lessonBlock(fs.readFileSync(path.join(dir, "plan.md"), "utf8"), str(x.lessonId, "lessonId", 4));
 		lessonSeed(x.courseId, l.id); // fail early if the seed can't be built
-		return { title: `${course.title} · ${l.id} ${l.title}` };
+		// The session is filed into the course's folder, so the title skips the course
+		// name and stays within the host's 72-character cap.
+		return { title: `${l.id} ${l.title}` };
 	});
 	ctx.handle("bindLesson", (v) => {
 		const x = input(v);

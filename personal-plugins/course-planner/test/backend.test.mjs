@@ -89,6 +89,12 @@ try {
 	const planNow = fs.readFileSync(path.join(course, "plan.md"), "utf8");
 	fs.writeFileSync(path.join(course, "plan.md"), planNow.replace("- **Check:** c\n", "- **Check:** c:\n  1. one\n  2. two\n"));
 	assert.equal((await call("courseDetail", { courseId: "demo-course" })).lessons[0].check, "c:\n1. one\n2. two");
+	// A Check whose first line is empty is its indented list alone.
+	fs.writeFileSync(path.join(course, "plan.md"), planNow.replace("- **Check:** c\n", "- **Check:**\n  - **Typed:**\n    - why?\n"));
+	assert.equal((await call("courseDetail", { courseId: "demo-course" })).lessons[0].check, "- **Typed:**\n- why?");
+	// Lesson sessions are filed into the course folder, so their title skips the course name.
+	assert.deepEqual(await call("lessonTitle", { courseId: "demo-course", lessonId: "L01" }), { title: "L01 First" });
+	fs.writeFileSync(path.join(course, "plan.md"), planNow.replace("- **Check:** c\n", "- **Check:** c:\n  1. one\n  2. two\n"));
 	// The tutor's seed carries the whole Check and the whole mission, not their first lines.
 	const lessonTool = toolSets[0].create({ chatId: "chat-lesson" }).find((t) => t.name === "course_lesson_context");
 	const seed = JSON.stringify(await lessonTool.execute("t1", {}));
