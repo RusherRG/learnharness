@@ -89,6 +89,11 @@ try {
 	const planNow = fs.readFileSync(path.join(course, "plan.md"), "utf8");
 	fs.writeFileSync(path.join(course, "plan.md"), planNow.replace("- **Check:** c\n", "- **Check:** c:\n  1. one\n  2. two\n"));
 	assert.equal((await call("courseDetail", { courseId: "demo-course" })).lessons[0].check, "c:\n1. one\n2. two");
+	// The tutor's seed carries the whole Check and the whole mission, not their first lines.
+	const lessonTool = toolSets[0].create({ chatId: "chat-lesson" }).find((t) => t.name === "course_lesson_context");
+	const seed = JSON.stringify(await lessonTool.execute("t1", {}));
+	assert.match(seed, /Learner mission: Do two things:\\n- one;\\n- two\./);
+	assert.match(seed, /running this check \(prefer typed answers over multiple choice\):\\nc:\\n1\. one\\n2\. two/);
 	fs.writeFileSync(path.join(course, "plan.md"), planNow);
 	assert.deepEqual(d.files, { brief: true, report: true, proposals: ["2026-12-19.md", "2026-12-18.md"] });
 

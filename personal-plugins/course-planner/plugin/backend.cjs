@@ -261,10 +261,21 @@ function plannerTools(ctx, jobs) {
 
 // ---------- lessons: seed, start, finish ----------
 
+/** brief.md's mission: the Mission line and any lines under it, up to the next "**Field:**" or heading. */
+function missionOf(briefText) {
+	return briefText.match(/^\*\*Mission:\*\* ([\s\S]*?)(?=^\*\*[^*\n]+:\*\*|^#|(?![\s\S]))/m)?.[1]?.trim() ?? "";
+}
+
 function lessonBlock(planText, lessonId) {
 	const m = planText.match(new RegExp(`^## ${lessonId} — (.+)\\n([\\s\\S]*?)(?=^## L\\d\\d — |(?![\\s\\S]))`, "m"));
 	if (!m) throw new Error(`Lesson ${lessonId} not found in plan.md`);
-	const field = (name) => m[2].match(new RegExp(`^- \\*\\*${name}:\\*\\* (.+)$`, "m"))?.[1]?.replace(/\s+#.*$/, "").trim() ?? "";
+	// A field's first line (minus a trailing "# comment"), plus any indented lines under it
+	// (a Check with a numbered list of questions), dedented.
+	const field = (name) => {
+		const f = m[2].match(new RegExp(`^- \\*\\*${name}:\\*\\* (.+)$((?:\\n[ \\t]+\\S.*)*)`, "m"));
+		if (!f) return "";
+		return [f[1].replace(/\s+#.*$/, "").trim(), f[2].replace(/^\n/, "").replace(/^[ \t]+/gm, "").trimEnd()].filter(Boolean).join("\n");
+	};
 	return { id: lessonId, title: m[1].trim(), goal: field("Goal"), prerequisites: field("Prerequisites"), sources: field("Sources"), check: field("Check"), planTask: field("Plan task"), status: field("Status") };
 }
 
@@ -308,21 +319,14 @@ function courseDetail(courseId) {
 	const planFile = path.join(dir, "plan.md");
 	const planText = fs.existsSync(planFile) ? fs.readFileSync(planFile, "utf8") : "";
 	const sheets = listMd(path.join(dir, "lessons"));
-	// A field can run on over indented lines (a numbered Check list): the pane shows all of it.
-	const full = (id, name, first) => {
-		const block = planText.match(new RegExp(`^## ${id} — .+\\n([\\s\\S]*?)(?=^## L\\d\\d — |(?![\\s\\S]))`, "m"))?.[1] ?? "";
-		const more = block.match(new RegExp(`^- \\*\\*${name}:\\*\\* .*\\n((?:[ \\t]+\\S.*(?:\\n|$))*)`, "m"))?.[1] ?? "";
-		return [first, more.replace(/^[ \t]+/gm, "").trimEnd()].filter(Boolean).join("\n");
-	};
 	const lessons = parseLessons(planText).map((l) => {
 		const b = lessonBlock(planText, l.id);
 		const resolved = resolveSources(dir, b.sources);
-		return { id: l.id, title: l.title, status: l.status, goal: full(l.id, "Goal", b.goal), prerequisites: full(l.id, "Prerequisites", b.prerequisites), sources: resolved.length ? resolved : (b.sources ? [b.sources] : []),
-			check: full(l.id, "Check", b.check), planTask: b.planTask, sheet: sheets.find((f) => f.startsWith(l.id.slice(1) + "-")) ?? null };
+		return { id: l.id, title: l.title, status: l.status, goal: b.goal, prerequisites: b.prerequisites, sources: resolved.length ? resolved : (b.sources ? [b.sources] : []),
+			check: b.check, planTask: b.planTask, sheet: sheets.find((f) => f.startsWith(l.id.slice(1) + "-")) ?? null };
 	});
 	const brief = path.join(dir, "brief.md");
-	// The mission can run on as a list: take everything up to the next "**Field:**" line or heading.
-	const mission = fs.existsSync(brief) ? (fs.readFileSync(brief, "utf8").match(/^\*\*Mission:\*\* ([\s\S]*?)(?=^\*\*[^*\n]+:\*\*|^#|(?![\s\S]))/m)?.[1]?.trim() ?? "") : "";
+	const mission = fs.existsSync(brief) ? missionOf(fs.readFileSync(brief, "utf8")) : "";
 	return {
 		id: courseId, title: course.title ?? courseId, kind: course.kind ?? "topic", status: course.status, stage: stageOf(dir, course),
 		project: course.kind === "project" && course.project ? { repo: course.project.repo ?? "", plan: course.project.plan ?? "", tasks: course.project.tasks ?? [] } : null,
@@ -366,7 +370,7 @@ function lessonSeed(courseId, lessonId) {
 	const lesson = lessonBlock(planText, lessonId);
 	const passed = parseLessons(planText).filter((l) => l.status.startsWith("passed")).map((l) => `${l.id} ${l.title}`);
 	const brief = fs.existsSync(path.join(dir, "brief.md")) ? fs.readFileSync(path.join(dir, "brief.md"), "utf8") : "";
-	const mission = brief.match(/^\*\*Mission:\*\* (.+)$/m)?.[1] ?? "";
+	const mission = missionOf(brief);
 	const sheets = fs.existsSync(path.join(dir, "lessons")) ? fs.readdirSync(path.join(dir, "lessons")).filter((f) => f.endsWith(".md")).sort() : [];
 	const prevNum = Number(lessonId.slice(1)) - 1;
 	const prevSheet = sheets.find((f) => f.startsWith(String(prevNum).padStart(2, "0") + "-"));
@@ -380,7 +384,7 @@ function lessonSeed(courseId, lessonId) {
 		prevSummary ? `Previous lesson's reference sheet (start):\n${prevSummary}` : "",
 		task ? `This concept serves ${course.project.repo} plan ${task.heading}; its next unchecked step is "${task.nextStep}".` : "",
 		`Ground claims in these sources and cite them:\n${resolveSources(dir, lesson.sources).join("\n") || lesson.sources}`,
-		`Still probe the learner's actual level first; this seed sets the goal, not the level. Teach toward the goal, then end the lesson by running this check: ${lesson.check}. Prefer typed answers over multiple choice.`,
+		`Still probe the learner's actual level first; this seed sets the goal, not the level. Teach toward the goal, then end the lesson by running this check (prefer typed answers over multiple choice):\n${lesson.check}`,
 	].filter(Boolean).join("\n\n");
 }
 
