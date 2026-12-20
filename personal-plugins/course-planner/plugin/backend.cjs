@@ -477,12 +477,14 @@ THIS IS A PLANNING SESSION, NOT A LESSON. For the whole session:
 - start_research and crystallize start background jobs. After calling one, tell the learner to reply "research done" or "plan written" in this session when the Courses view shows the job finished, then stop.`;
 
 /** Native tools for a bound planner session: the planner's server tools, minus the plugin-view "ask". */
-function sessionTools(ctx, jobs, binding) {
+function sessionTools(ctx, jobs, binding, onBrief) {
 	const tools = plannerTools(ctx, jobs).filter((t) => t.kind !== "input").map((t) => ({
 		name: t.name, label: t.name.replaceAll("_", " "), description: t.description, parameters: t.parameters,
 		execute: async (id, args, signal) => {
 			if (signal?.aborted || ctx.signal.aborted) throw new Error("Cancelled");
-			return t.execute(id, args, signal);
+			const out = await t.execute(id, args, signal);
+			if (t.name === "write_brief") onBrief(args.course_id); // the session now belongs to this course
+			return out;
 		},
 	}));
 	tools.unshift({
@@ -504,7 +506,12 @@ exports.activate = (ctx) => {
 	ctx.registerTools({ agents: ["prober", "teacher"], create: (c) => {
 		const b = bindings[c.chatId];
 		if (!b) return [];
-		if (b.mode === "planner") return sessionTools(ctx, jobs, b);
+		// After write_brief the view renames this session and files it into the course folder.
+		if (b.mode === "planner") return sessionTools(ctx, jobs, b, (courseId) => {
+			bindings = { ...bindings, [c.chatId]: { ...bindings[c.chatId], courseId, needsFiling: true } };
+			saveBindings();
+			ctx.events.emit("courses-changed");
+		});
 		if (b.mode === "interview") return interviewTools(ctx, { ...b, chatId: c.chatId });
 		return [{ name: "course_lesson_context", label: "course lesson context",
 			description: "This course lesson's goal, prior lessons, project task, sources and closing check. Call before anything else.",
@@ -519,6 +526,52 @@ exports.activate = (ctx) => {
 	for (const entry of definitions) ctx.cleanup(register(entry));
 
 	const input = (v) => { if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("Expected an object"); return v; };
+
+	// ---- course folders: {courseId: LearnHarness folder id} in data/folders.json ----
+	// The view creates folders and files sessions through the private
+	// /api/graph/sources routes (browser-side); the backend only remembers ids
+	// (create-folder is not idempotent) and which sessions still need filing.
+	const folderFile = path.join(ctx.dataDirectory, "folders.json");
+	let folders = {};
+	try { folders = JSON.parse(fs.readFileSync(folderFile, "utf8")); } catch (e) { if (e.code !== "ENOENT") throw e; }
+	const saveFolders = () => { fs.mkdirSync(ctx.dataDirectory, { recursive: true }); atomicWrite(folderFile, JSON.stringify(folders, null, "\t")); };
+	const courseYaml = (courseId) => {
+		const file = path.join(courseDir(courseId), "course.yaml");
+		return fs.existsSync(file) ? parseCourseYaml(fs.readFileSync(file, "utf8")) : null;
+	};
+	const folderName = (courseId) => {
+		const c = courseYaml(courseId);
+		if (!c) { if (courseId === "interview-prep") return "Interview prep"; throw new Error(`No course.yaml for ${courseId}`); }
+		return c.lh_folder || c.title || courseId;
+	};
+	ctx.handle("folderFor", (v) => {
+		const courseId = input(v).courseId;
+		courseDir(courseId);
+		return { courseId, folderId: folders[courseId] ?? null, name: folderName(courseId) };
+	});
+	ctx.handle("setFolder", (v) => {
+		const x = input(v);
+		courseDir(x.courseId);
+		folders = { ...folders, [x.courseId]: str(x.folderId, "folderId", 100) };
+		saveFolders();
+		return { ok: true };
+	});
+	/** Sessions still to rename/file: planner sessions get "Plan: <course title>" (session titles cap at 72). */
+	ctx.handle("toFile", () => Object.entries(bindings).filter(([, b]) => b.needsFiling && b.courseId).map(([chatId, b]) => ({
+		chatId, courseId: b.courseId,
+		title: b.mode === "planner" ? `Plan: ${courseYaml(b.courseId)?.title ?? b.courseId}`.slice(0, 72) : null,
+	})));
+	ctx.handle("filed", (v) => {
+		const chatId = str(input(v).chatId, "chatId", 100);
+		if (bindings[chatId]) { bindings = { ...bindings, [chatId]: { ...bindings[chatId], needsFiling: false } }; saveBindings(); }
+		return { ok: true };
+	});
+	ctx.handle("plannerSessions", () => {
+		const live = new Set(ctx.learning.listSessions().map((s) => s.id));
+		return Object.entries(bindings).filter(([, b]) => b.mode === "planner")
+			.map(([chatId, b]) => ({ chatId, courseId: b.courseId ?? null, request: b.request, at: b.at, exists: live.has(chatId) }));
+	});
+	ctx.handle("boundChats", () => Object.keys(bindings));
 	ctx.handle("courses", () => listCourses());
 	ctx.handle("jobs", () => jobs.list());
 	ctx.handle("catalog", () => ctx.inference.catalog());
@@ -546,14 +599,16 @@ exports.activate = (ctx) => {
 	ctx.handle("bindPlanner", (v) => {
 		const x = input(v);
 		const chatId = str(x.chatId, "chatId", 100);
-		bindings = { ...bindings, [chatId]: { mode: "planner", request: str(x.request, "request", 2000), at: new Date().toISOString() } };
+		const courseId = x.courseId == null ? null : x.courseId;
+		if (courseId !== null) courseDir(courseId); // a resume names its course up front
+		bindings = { ...bindings, [chatId]: { mode: "planner", request: str(x.request, "request", 2000), courseId, needsFiling: courseId !== null, at: new Date().toISOString() } };
 		saveBindings();
 		return { chatId };
 	});
 	ctx.handle("bindInterview", (v) => {
 		const x = input(v);
 		ensureInterviewCourse();
-		bindings = { ...bindings, [str(x.chatId, "chatId", 100)]: { mode: "interview", track: "system-design", level: "senior", at: new Date().toISOString() } };
+		bindings = { ...bindings, [str(x.chatId, "chatId", 100)]: { mode: "interview", track: "system-design", level: "senior", courseId: "interview-prep", needsFiling: true, at: new Date().toISOString() } };
 		saveBindings();
 		return { ok: true };
 	});
@@ -575,7 +630,7 @@ exports.activate = (ctx) => {
 		courseDir(x.courseId);
 		const lessonId = str(x.lessonId, "lessonId", 4);
 		if (!/^L\d\d$/.test(lessonId)) throw new Error("Invalid lesson id");
-		bindings = { ...bindings, [str(x.chatId, "chatId", 100)]: { mode: "lesson", course: x.courseId, lesson: lessonId, at: new Date().toISOString() } };
+		bindings = { ...bindings, [str(x.chatId, "chatId", 100)]: { mode: "lesson", course: x.courseId, courseId: x.courseId, lesson: lessonId, needsFiling: true, at: new Date().toISOString() } };
 		saveBindings();
 		ctx.events.emit("courses-changed");
 		return { ok: true };
