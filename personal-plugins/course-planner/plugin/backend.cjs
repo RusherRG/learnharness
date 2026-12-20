@@ -1,11 +1,11 @@
-// course-planner backend: courses in ~/Projects/learning, an in-app planner
-// agent (Frame + Grill), and headless `claude -p` jobs (Research, Crystallize).
+// course-planner backend: courses in ~/Projects/learning, the planner's tools for
+// native planning sessions (Frame + Grill), and headless `claude -p` jobs
+// (Research, Crystallize).
 // The course folder format is the contract: ~/Projects/learning/COURSE-FORMAT.md.
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
-const { createHash } = require("node:crypto");
 
 const LEARNING_ROOT = process.env.LH_LEARNING_ROOT || path.join(os.homedir(), "Projects", "learning");
 const PROJECTS_ROOT = path.join(os.homedir(), "Projects");
@@ -181,9 +181,6 @@ function text(t) { return { content: [{ type: "text", text: String(t).slice(0, M
 function plannerTools(ctx, jobs) {
 	const obj = (props, required) => ({ type: "object", properties: props, required, additionalProperties: false });
 	return [
-		{ name: "ask", kind: "input", description: "Ask the learner one question and wait. Give 2-4 options, recommended first, or none for a typed answer.",
-			parameters: obj({ question: { type: "string" }, options: { type: "array", items: { type: "string" }, maxItems: 4 } }, ["question"]),
-			resultSchema: { type: "string", minLength: 1 } },
 		{ name: "atlas_search", description: "Search the learner's atlas (all topic atlases) for 1-3 words; returns matching page lines.",
 			parameters: obj({ words: { type: "string" } }, ["words"]),
 			execute: async (_id, args) => {
@@ -466,7 +463,7 @@ function interviewTools(ctx, binding) {
 	];
 }
 
-// ---------- planner inside a native session (prototype) ----------
+// ---------- planner inside a native session ----------
 
 const SESSION_INSTRUCTIONS = `${INSTRUCTIONS}
 
@@ -478,7 +475,7 @@ THIS IS A PLANNING SESSION, NOT A LESSON. For the whole session:
 
 /** Native tools for a bound planner session: the planner's server tools, minus the plugin-view "ask". */
 function sessionTools(ctx, jobs, binding, onBrief) {
-	const tools = plannerTools(ctx, jobs).filter((t) => t.kind !== "input").map((t) => ({
+	const tools = plannerTools(ctx, jobs).map((t) => ({
 		name: t.name, label: t.name.replaceAll("_", " "), description: t.description, parameters: t.parameters,
 		execute: async (id, args, signal) => {
 			if (signal?.aborted || ctx.signal.aborted) throw new Error("Cancelled");
@@ -519,11 +516,6 @@ exports.activate = (ctx) => {
 			execute: async () => text(lessonSeed(b.course, b.lesson)) }];
 	} });
 	const saveBindings = () => { fs.mkdirSync(ctx.dataDirectory, { recursive: true }); atomicWrite(bindFile, JSON.stringify(bindings, null, "\t")); };
-	const defFile = path.join(ctx.dataDirectory, "definitions.json");
-	let definitions = [];
-	try { definitions = JSON.parse(fs.readFileSync(defFile, "utf8")); } catch (e) { if (e.code !== "ENOENT") throw e; }
-	const register = (entry) => ctx.agents.register({ id: entry.id, model: entry.model, instructions: INSTRUCTIONS, tools: plannerTools(ctx, jobs), maxTurns: 40 });
-	for (const entry of definitions) ctx.cleanup(register(entry));
 
 	const input = (v) => { if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("Expected an object"); return v; };
 
@@ -574,28 +566,6 @@ exports.activate = (ctx) => {
 	ctx.handle("boundChats", () => Object.keys(bindings));
 	ctx.handle("courses", () => listCourses());
 	ctx.handle("jobs", () => jobs.list());
-	ctx.handle("catalog", () => ctx.inference.catalog());
-	ctx.handle("agents", () => ctx.agents.list());
-	ctx.handle("get", (v) => ctx.agents.get(input(v).id));
-	ctx.handle("create", async (v) => {
-		const model = input(v).model;
-		if (!model || typeof model.provider !== "string" || typeof model.id !== "string") throw new Error("Select a model");
-		const catalog = await ctx.inference.catalog();
-		if (!catalog.models.some((m) => m.provider === model.provider && m.id === model.id)) throw new Error("Model is not in your configured connections");
-		const spec = { provider: model.provider, id: model.id, ...(model.thinkingLevel !== undefined ? { thinkingLevel: model.thinkingLevel } : {}) };
-		const id = "planner_" + createHash("sha256").update(JSON.stringify(spec)).digest("hex").slice(0, 24);
-		if (!definitions.some((d) => d.id === id)) {
-			const next = [...definitions, { id, model: spec }];
-			fs.mkdirSync(ctx.dataDirectory, { recursive: true });
-			atomicWrite(defFile, JSON.stringify(next, null, "\t"));
-			ctx.cleanup(register({ id, model: spec }));
-			definitions = next;
-		}
-		return ctx.agents.create(id);
-	});
-	ctx.handle("send", (v) => { const x = input(v); return ctx.agents.send(x.id, str(x.text, "text"), { requestId: x.requestId, purpose: "user" }); });
-	ctx.handle("answer", (v) => { const x = input(v); return ctx.agents.answer(x.id, x.toolCallId, str(x.answer, "answer", 5000), { requestId: x.requestId, purpose: "user" }); });
-	ctx.handle("abort", (v) => { ctx.agents.abort(input(v).id); return null; });
 	ctx.handle("bindPlanner", (v) => {
 		const x = input(v);
 		const chatId = str(x.chatId, "chatId", 100);

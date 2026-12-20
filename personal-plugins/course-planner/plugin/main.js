@@ -1,5 +1,5 @@
-// course-planner frontend: course cards and the planner conversation
-// (question cards for Frame/Grill, background research/crystallize status).
+// course-planner frontend: course cards, planning in native sessions (filed into
+// course folders), background research/crystallize status, tasks and mocks.
 export function activate(ctx) {
 	// Course tasks (Task 13), shared by the Courses view and the session side panel.
 	// Done appends to tasks-done.jsonl; /korosensei approve completes it in TickTick.
@@ -28,8 +28,7 @@ export function activate(ctx) {
 		mk("p", "Synced at the Mon/Fri review · approve in Claude Code", parent, "cp-muted");
 	};
 	ctx.registerView({ id: "courses", name: "Courses", mount(container, signal) {
-		let alive = !signal.aborted, selected = null, current = null, sending = false;
-		let model, thinkingLevel, draft = "", composer, pollTimer = null;
+		let alive = !signal.aborted, pollTimer = null;
 		signal.addEventListener("abort", () => { alive = false; }, { once: true });
 		container.classList.add("course-planner");
 		const el = (tag, text, parent = container, cls) => {
@@ -98,8 +97,8 @@ export function activate(ctx) {
 		el("p", "System design, scored against the senior IC bar, untimed. A fresh problem each time; the debrief records a scorecard and one drill in learning/interview-prep.", container, "cp-muted");
 		const mockRow = el("div", undefined, container, "cp-row");
 		const mocksBox = el("div", undefined, container, "cp-tasks");
-		// Prototype: plan inside a native session, so questions use the session's own cards.
-		el("h2", "Plan in a session (prototype)");
+		// Planning runs in a native session, so its questions use the session's own cards.
+		el("h2", "Plan a new course");
 		const sessionRow = el("div", undefined, container, "cp-row");
 		let request = "";
 		const reqBox = el("div", undefined, sessionRow);
@@ -130,25 +129,14 @@ export function activate(ctx) {
 			startBtn.update({ disabled: true });
 			await openNewSession(`Plan: ${topic}`, "bindPlanner", { request: topic.startsWith("plan ") ? topic : `plan ${topic}` });
 		}) }, { signal });
-		el("p", "Opens a normal session in planning mode. Send any first message (e.g. \"start\") to begin.", container, "cp-muted");
-
-		el("h2", "Planner");
-		el("p", "Start with \"<topic>\" or \"/path/to/plan.md --tasks 16,17\". Pick a model, then send. The planner asks questions here; research and the lesson plan run in the background with the signed-in Claude Code.", container, "cp-muted");
-		const controls = el("div", undefined, container, "cp-row");
-		let agentOptions = [];
-		const NO_AGENTS = [{ value: "", label: "No planner conversations yet" }];
-		const createBox = el("span", undefined, controls);
-		const pickBox = el("span", undefined, controls);
+		el("p", "Opens a normal session in planning mode. Send any first message (e.g. \"start\") to begin. Research and the lesson plan run in the background with the signed-in Claude Code; when the course shows the job finished, Continue reopens the same session.", container, "cp-muted");
 		const status = el("p", "", container, "cp-muted");
 		const jobsLine = el("div", undefined, container, "cp-jobs");
-		const transcript = el("div", undefined, container, "cp-transcript");
-		const pending = el("div", undefined, container, "cp-pending");
-		const composerBox = el("div");
 
 		// ---- courses ----
 		let cardsCtl = null; // aborted on each re-render, disposing the cards' widgets
 		const loadCourses = guarded(async () => {
-			const [data, jobs, lessonSessions] = await Promise.all([ctx.call("courses"), ctx.call("jobs"), ctx.call("lessonSessions")]);
+			const [data, jobs, lessonSessions, planners] = await Promise.all([ctx.call("courses"), ctx.call("jobs"), ctx.call("lessonSessions"), ctx.call("plannerSessions")]);
 			if (!alive) return;
 			rootLine.textContent = data.error ? `${data.error}: ${data.root}` : data.root;
 			cardsCtl?.abort(); cardsCtl = new AbortController();
@@ -168,8 +156,13 @@ export function activate(ctx) {
 				if (resume) {
 					const actions = el("div", undefined, card, "cp-actions");
 					const researching = job?.status === "running";
-					hostButton(actions, researching ? "Research still running…" : "Continue planning in a session",
-						() => openNewSession(`Plan: ${c.title} (continue)`, "bindPlanner", { request: resume }), sig, { disabled: researching });
+					// Continue reopens the course's own planning session; New session starts over
+					// from the resume prompt (the old one is gone or drifted).
+					const live = planners.filter((p) => p.courseId === c.id && p.exists).at(-1);
+					if (live) hostButton(actions, researching ? "Research still running…" : "Continue", async () => ctx.app.openSession(live.chatId), sig, { disabled: researching });
+					hostButton(actions, "New session",
+						() => openNewSession(`Plan: ${c.title} (continue)`, "bindPlanner", { request: resume, courseId: c.id }, c.id), sig,
+						{ variant: live ? "ghost" : "default", disabled: researching });
 				}
 			}
 			if (!data.courses.length && !data.error) el("p", "No courses yet.", list, "cp-muted");
@@ -221,170 +214,15 @@ export function activate(ctx) {
 			await loadCourses();
 		};
 
-		// ---- planner conversation ----
-		// Question cards and the transcript use the host's own widgets: mountOptionList
-		// and mountAnsweredOptions are the session question card's option rows,
-		// mountMarkdown is the host Markdown renderer.
-		const LETTERS = "ABCD";
-		const textOf = (m) => typeof m.content === "string" ? m.content
-			: (m.content ?? []).filter((p) => p.type === "text").map((p) => p.text).join("\n").trim();
-		const markdown = (parent, text, sig) => { const box = el("div", undefined, parent, "cp-md"); ctx.ui.mountMarkdown(box, { text }, { signal: sig }); };
-		let transcriptCtl = null, pendingCtl = null;
-
-		const renderTranscript = (snap) => {
-			transcriptCtl?.abort(); transcriptCtl = new AbortController();
-			const sig = transcriptCtl.signal;
-			transcript.replaceChildren();
-			const answers = new Map(snap.messages.filter((m) => m.role === "toolResult").map((m) => [m.toolCallId, textOf(m)]));
-			for (const m of [...snap.messages, ...(snap.partial ? [snap.partial] : [])]) {
-				if (m.role === "user") {
-					const row = el("div", undefined, transcript, "cp-turn cp-you");
-					el("div", "You", row, "cp-who"); markdown(row, textOf(m), sig);
-				} else if (m.role === "assistant") {
-					const t = textOf(m);
-					if (t) { const row = el("div", undefined, transcript, "cp-turn"); el("div", "Planner", row, "cp-who"); markdown(row, t, sig); }
-					for (const part of m.content ?? []) {
-						if (part.type !== "toolCall") continue;
-						if (part.name === "ask" && answers.has(part.id)) answeredCard(part.arguments ?? {}, answers.get(part.id), sig);
-						else if (part.name !== "ask") el("div", `· ${part.name.replaceAll("_", " ")}`, transcript, "cp-muted");
-					}
-				}
-			}
-			transcript.scrollTop = transcript.scrollHeight;
-		};
-
-		const answeredCard = (args, answer, sig) => {
-			const card = el("div", undefined, transcript, "cp-question cp-answered");
-			markdown(card, args.question ?? "", sig);
-			const opts = args.options ?? [];
-			const hit = opts.findIndex((o) => answer === o || answer.startsWith(o + " — "));
-			if (opts.length) {
-				const box = el("div", undefined, card);
-				ctx.ui.mountAnsweredOptions(box, { label: "Answer", options: opts.map((o, i) => ({ key: String(i), label: o, letter: LETTERS[i], selected: i === hit })) }, { signal: sig });
-			}
-			const note = hit >= 0 ? answer.slice(opts[hit].length).replace(/^ — /, "") : answer;
-			if (note) markdown(card, `**Your answer:** ${note}`, sig);
-		};
-
-		const renderPending = (snap) => {
-			const key = JSON.stringify(snap.pending.map((p) => p.toolCallId));
-			if (pending.dataset.calls === key) return; // keep in-progress answers across refreshes
-			pending.dataset.calls = key;
-			pendingCtl?.abort(); pendingCtl = new AbortController();
-			const sig = pendingCtl.signal;
-			pending.replaceChildren();
-			for (const call of snap.pending) {
-				const args = call.input ?? {};
-				const opts = args.options ?? [];
-				let chosen = [], note = "";
-				const card = el("div", undefined, pending, "cp-question");
-				markdown(card, args.question ?? call.toolName, sig);
-				let list = null, area, button;
-				const ready = () => (opts.length ? chosen.length > 0 || note.trim() : note.trim());
-				const sync = () => button.update({ disabled: !ready() });
-				if (opts.length) {
-					const box = el("div", undefined, card);
-					list = ctx.ui.mountOptionList(box, {
-						label: args.question ?? "Options", mode: "single", selected: chosen,
-						options: opts.map((o, i) => ({ key: String(i), label: o, letter: LETTERS[i], ...(i === 0 ? { description: "Recommended" } : {}) })),
-						onChange: (next) => { chosen = [...next]; list.update({ selected: chosen }); sync(); },
-					}, { signal: sig });
-				}
-				const areaBox = el("div", undefined, card);
-				area = ctx.ui.mountTextarea(areaBox, {
-					label: opts.length ? "Add a note or your own answer (optional)" : "Your answer", value: note, rows: 3,
-					placeholder: opts.length ? "Optional" : "Type your answer", onChange: (v) => { note = v; area.update({ value: note }); sync(); },
-				}, { signal: sig });
-				const buttonBox = el("div", undefined, card);
-				button = ctx.ui.mountButton(buttonBox, {
-					label: "Submit", disabled: true,
-					onClick: guarded(async () => {
-						const pickedLabel = chosen.length ? opts[Number(chosen[0])] : "";
-						const value = pickedLabel && note.trim() ? `${pickedLabel} — ${note.trim()}` : (pickedLabel || note.trim());
-						button.update({ disabled: true }); list?.update({ disabled: true });
-						show(await ctx.call("answer", { id: selected, toolCallId: call.toolCallId, answer: value, requestId: crypto.randomUUID() }));
-					}),
-				}, { signal: sig });
-			}
-		};
-
-		const show = (snap) => {
-			if (!alive || snap.id !== selected) return;
-			current = snap;
-			status.textContent = snap.status + (snap.error ? ": " + snap.error : "");
-			renderTranscript(snap);
-			renderPending(snap);
-			syncComposer();
-		};
-		let refreshing = false;
-		const refresh = guarded(async () => {
-			if (!selected || refreshing) return;
-			refreshing = true;
-			try { const id = selected; const snap = await ctx.call("get", { id }); if (id === selected) show(snap); }
-			finally { refreshing = false; }
-		});
-		const loadAgents = guarded(async (preferred) => {
-			const agents = await ctx.call("agents");
-			if (!alive) return;
-			agentOptions = agents.map((a) => ({ value: a.id, label: `${a.id.slice(0, 8)} · ${a.status}` }));
-			selected = preferred ?? selected ?? agents.at(-1)?.id ?? null;
-			// The host requires value to match an option, so an empty list shows a placeholder.
-			pick.update(agentOptions.length ? { options: agentOptions, value: selected, disabled: false } : { options: NO_AGENTS, value: "", disabled: true });
-			if (selected) await refresh();
-			else { status.textContent = "Pick a model and create a planner conversation."; syncComposer(); }
-		});
-		ctx.ui.mountButton(createBox, { label: "New planner conversation", size: "sm", onClick: guarded(async () => {
-			if (!model) throw new Error("Choose a configured model first");
-			const snap = await ctx.call("create", { model: { ...model, ...(thinkingLevel !== undefined ? { thinkingLevel } : {}) } });
-			await loadAgents(snap.id);
-		}) }, { signal });
-		const pick = ctx.ui.mountSelect(pickBox, { label: "Planner conversation", value: "", options: NO_AGENTS, disabled: true,
-			onChange: (v) => { selected = v; pick.update({ value: v }); pending.dataset.calls = ""; void refresh(); } }, { signal });
-
-		const props = () => ({
-			composer: {
-				value: draft,
-				onChange: (v) => { draft = v; syncComposer(); },
-				onSend: () => void submit(),
-				busy: sending || current?.status === "running",
-				onStop: guarded(async () => { if (selected) { await ctx.call("abort", { id: selected }); await refresh(); } }),
-				// A first message creates the conversation, so a picked model is enough.
-				canSend: (!!selected || !!model) && !!draft.trim() && !sending && current?.status !== "running" && !current?.pending?.length,
-				placeholder: "plan <topic>   or   plan /home/.../plan.md --tasks 16,17",
-			},
-			model: { value: model, onChange: (v) => { model = v; thinkingLevel = undefined; syncComposer(); } },
-			thinking: { model, value: thinkingLevel, onChange: (v) => { thinkingLevel = v; syncComposer(); } },
-			dictation: { onTranscript: (t) => { draft += (draft ? " " : "") + t; syncComposer(); } },
-		});
-		const syncComposer = () => { if (alive) composer?.update(props()); };
-		const submit = guarded(async () => {
-			if (!props().composer.canSend) return;
-			if (!selected) {
-				const snap = await ctx.call("create", { model: { ...model, ...(thinkingLevel !== undefined ? { thinkingLevel } : {}) } });
-				await loadAgents(snap.id);
-			}
-			const id = selected, typed = draft.trim();
-			const first = !current?.messages?.length;
-			const t = first && !typed.startsWith("plan ") ? `plan ${typed}` : typed;
-			sending = true; syncComposer();
-			try {
-				const snap = await ctx.call("send", { id, text: t, requestId: crypto.randomUUID() });
-				if (alive && selected === id) { draft = ""; show(snap); }
-			} finally { sending = false; syncComposer(); }
-		});
-		composer = ctx.ui.mountStandardComposer(composerBox, props(), { signal });
-
 		const offN = ctx.onNotification((ev) => {
-			if (ev.topic === "agents-changed") void refresh();
 			if (ev.topic === "courses-changed" || ev.topic === "jobs-changed") void loadCourses();
 		});
-		const offR = ctx.onResync(() => { void loadCourses(); void loadAgents(); });
+		const offR = ctx.onResync(() => { void loadCourses(); });
 		void loadCourses();
-		void loadAgents();
 		return () => {
 			alive = false;
 			if (pollTimer) clearInterval(pollTimer);
-			composer.dispose(); offN(); offR();
+			offN(); offR();
 			container.replaceChildren(); container.classList.remove("course-planner");
 		};
 	} });

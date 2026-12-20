@@ -51,7 +51,7 @@ const planning = { id: "p", title: "P", kind: "topic", status: "planning", stage
 const tasks = [{ course: "c", title: "C", tasks: [{ lesson: "L01", title: "Learn C: L01 t", status: "open", pendingDone: false },
 	{ lesson: "L02", title: "Learn C: L02 u", status: "proposed", pendingDone: false }] }];
 const replies = { courses: { root: "/x", courses: [course, planning] }, jobs: [], lessonSessions: [], agents: [], tasks, interviews: [{ date: "2026-12-19", problem: "X (1k QPS)", score: "3 / 4, hire" }],
-	lessonTitle: { title: "C · L01 t" }, bindLesson: { ok: true }, folderFor: { courseId: "c", folderId: null, name: "C" }, setFolder: { ok: true }, filed: { ok: true }, toFile: [] };
+	lessonTitle: { title: "C · L01 t" }, plannerSessions: [{ chatId: "pl1", courseId: "p", request: "plan p", at: "2026-12-20", exists: true }], bindLesson: { ok: true }, folderFor: { courseId: "c", folderId: null, name: "C" }, setFolder: { ok: true }, filed: { ok: true }, toFile: [] };
 const panels = [];
 const ctx = {
 	registerView: (v) => views.push(v), registerAction() {}, placeAction() {},
@@ -95,7 +95,10 @@ for (const panel of panels) {
 	ac.abort();
 	console.log(`mounted panel ${panel.id}`);
 }
-for (const want of ["Start L01", "Continue planning in a session", "New planner conversation", "Done", "Start a system design mock"]) {
+for (const want of ["Start L01", "Start planning session", "Continue", "New session", "Done", "Start a system design mock"]) {
 	if (!buttons.includes(want)) throw new Error(`missing button "${want}"; mounted: ${JSON.stringify(buttons)}`);
+}
+for (const gone of ["New planner conversation", "Continue planning in a session"]) {
+	if (buttons.includes(gone)) throw new Error(`removed button "${gone}" is still mounted`);
 }
 console.log(`buttons ok: ${buttons.length} mounted`);
