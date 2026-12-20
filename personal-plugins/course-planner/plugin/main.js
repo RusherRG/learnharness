@@ -1,5 +1,5 @@
-// course-planner frontend: course cards, planning in native sessions (filed into
-// course folders), background research/crystallize status, tasks and mocks.
+// course-planner frontend: a tabbed Courses view (courses with a detail pane, planning
+// in native sessions filed into course folders, tasks, mock interviews), read-only.
 export function activate(ctx) {
 	// Course tasks (Task 13), shared by the Courses view and the session side panel.
 	// Done appends to tasks-done.jsonl; /korosensei approve completes it in TickTick.
@@ -41,12 +41,14 @@ export function activate(ctx) {
 		el("h1", "Courses");
 		const rootLine = el("p", "", container, "cp-muted");
 		const error = el("p", "", container, "cp-error"); error.setAttribute("role", "alert");
+		const status = el("p", "", container, "cp-muted");
 		// Defined before any widget below wires it into a handler (const has no hoisting).
 		const guarded = (fn) => async (...args) => {
 			error.textContent = "";
 			if (!alive) return;
 			try { await fn(...args); } catch (e) { if (alive) error.textContent = e instanceof Error ? e.message : String(e); }
 		};
+
 		// ---- private routes (guarded by the fork's tests/personal-*.test.ts); browser-side only ----
 		const api = async (method, url, body) => {
 			const res = await fetch(url, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
@@ -90,31 +92,17 @@ export function activate(ctx) {
 				}
 			} finally { filing = false; }
 		};
-		const list = el("div", undefined, container, "cp-courses");
-		el("h2", "Tasks");
-		const tasksBox = el("div", undefined, container, "cp-tasks");
-		el("h2", "Mock interview");
-		el("p", "System design, scored against the senior IC bar, untimed. A fresh problem each time; the debrief records a scorecard and one drill in learning/interview-prep.", container, "cp-muted");
-		const mockRow = el("div", undefined, container, "cp-row");
-		const mocksBox = el("div", undefined, container, "cp-tasks");
-		// Planning runs in a native session, so its questions use the session's own cards.
-		el("h2", "Plan a new course");
-		const sessionRow = el("div", undefined, container, "cp-row");
-		let request = "";
-		const reqBox = el("div", undefined, sessionRow);
-		const reqInput = ctx.ui.mountInput(reqBox, { label: "Topic or plan.md path", value: "", placeholder: "LLM fundamentals   or   /home/.../plan.md --tasks 16,17",
-			onChange: (v) => { request = v; reqInput.update({ value: v }); startBtn.update({ disabled: !v.trim() }); } }, { signal });
-		const btnBox = el("div", undefined, sessionRow);
 		// One way to start any course session: create it (private POST /api/chats),
 		// link it in the backend, then open it with the public openSession.
-		// With a courseId the session is filed into that course's folder first, before it
-		// opens (moving before openSession may let the sidebar show it filed at once).
+		// With a courseId the session is filed into that course's folder before it opens.
 		const openNewSession = async (title, bindOp, bindArgs, courseId) => {
 			const { id } = await api("POST", "/api/chats", { title });
 			await ctx.call(bindOp, { ...bindArgs, chatId: id });
 			if (courseId) await fileSession(id, courseId);
 			ctx.app.openSession(id);
 		};
+
+		// ---- widget helpers ----
 		// Host button that disables itself while its action runs.
 		const hostButton = (parent, label, fn, sig, extra = {}) => {
 			const box = el("span", undefined, parent, "cp-btn");
@@ -124,101 +112,282 @@ export function activate(ctx) {
 			}) }, { signal: sig });
 			return h;
 		};
-		const startBtn = ctx.ui.mountButton(btnBox, { label: "Start planning session", disabled: true, onClick: guarded(async () => {
-			const topic = request.trim();
-			startBtn.update({ disabled: true });
-			await openNewSession(`Plan: ${topic}`, "bindPlanner", { request: topic.startsWith("plan ") ? topic : `plan ${topic}` });
-		}) }, { signal });
-		el("p", "Opens a normal session in planning mode. Send any first message (e.g. \"start\") to begin. Research and the lesson plan run in the background with the signed-in Claude Code; when the course shows the job finished, Continue reopens the same session.", container, "cp-muted");
-		const status = el("p", "", container, "cp-muted");
-		const jobsLine = el("div", undefined, container, "cp-jobs");
+		const badge = (parent, text, color, sig) =>
+			ctx.ui.mountBadge(el("span", undefined, parent, "cp-badge"), color ? { text, color } : { text }, { signal: sig });
+		// Disclosures are controlled; their open state is kept per key across re-renders.
+		const openState = new Map();
+		const disclosure = (parent, label, content, sig, key, initial = false) => {
+			const box = el("div", undefined, parent, "cp-disclosure");
+			const h = ctx.ui.mountDisclosure(box, { label, expanded: openState.get(key) ?? initial, content,
+				onChange: (v) => { openState.set(key, v); h.update({ expanded: v }); } }, { signal: sig });
+			return h;
+		};
+		const markdownBox = (parent, text, sig) => ctx.ui.mountMarkdown(el("div", undefined, parent, "cp-md"), { text }, { signal: sig });
+		// A course file behind a disclosure: read (allowlisted by the backend) only when opened.
+		const fileSection = (parent, label, courseId, name, sig) => disclosure(parent, label, (inner, s) => {
+			el("p", "Loading…", inner, "cp-muted");
+			void ctx.call("readCourseFile", { courseId, name }).then((f) => {
+				if (s.aborted) return;
+				inner.replaceChildren();
+				markdownBox(inner, f.text + (f.truncated ? "\n\n*…truncated at 512 KiB*" : ""), s);
+			}).catch((e) => {
+				if (s.aborted) return;
+				inner.replaceChildren();
+				el("p", e instanceof Error ? e.message : String(e), inner, "cp-error");
+			});
+		}, sig, `file:${courseId}/${name}`);
 
-		// ---- courses ----
-		let cardsCtl = null; // aborted on each re-render, disposing the cards' widgets
-		const loadCourses = guarded(async () => {
-			const [data, jobs, lessonSessions, planners] = await Promise.all([ctx.call("courses"), ctx.call("jobs"), ctx.call("lessonSessions"), ctx.call("plannerSessions")]);
-			if (!alive) return;
-			rootLine.textContent = data.error ? `${data.error}: ${data.root}` : data.root;
-			cardsCtl?.abort(); cardsCtl = new AbortController();
-			const sig = cardsCtl.signal;
-			list.replaceChildren();
-			for (const c of data.courses) {
-				const card = el("div", undefined, list, "cp-card");
-				el("strong", c.title, card);
-				el("span", ` · ${c.kind ?? "topic"} · ${c.stage === "active" ? "active" : "planning: " + c.stage}`, card, "cp-muted");
-				const job = [...jobs].reverse().find((j) => j.courseId === c.id);
-				if (job && (job.status === "running" || c.stage !== "active")) el("div", `${job.kind}: ${job.status}${job.status === "running" ? " (started " + new Date(job.startedAt).toLocaleTimeString() + ")" : ""}`, card, "cp-muted");
-				if (c.lessons.length) el("div", c.next ? `Next: ${c.next.id} — ${c.next.title} (${c.next.status})` : "All lessons passed", card);
-				if (c.stage === "active") lessonRows(card, c, lessonSessions.filter((s) => s.course === c.id && s.exists), sig);
-				const resume = { research: `Resume planning course ${c.id}. Research is running or done; if research/report.md exists, continue to Grill.`,
-					grill: `Resume planning course ${c.id}. Research is done; continue to Grill.`,
-					confirm: `Resume planning course ${c.id}. The plan is written; continue to Confirm.` }[c.stage];
-				if (resume) {
-					const actions = el("div", undefined, card, "cp-actions");
-					const researching = job?.status === "running";
-					// Continue reopens the course's own planning session; New session starts over
-					// from the resume prompt (the old one is gone or drifted).
-					const live = planners.filter((p) => p.courseId === c.id && p.exists).at(-1);
-					if (live) hostButton(actions, researching ? "Research still running…" : "Continue", async () => ctx.app.openSession(live.chatId), sig, { disabled: researching });
-					hostButton(actions, "New session",
-						() => openNewSession(`Plan: ${c.title} (continue)`, "bindPlanner", { request: resume, courseId: c.id }, c.id), sig,
-						{ variant: live ? "ghost" : "default", disabled: researching });
+		// ---- tabs ----
+		const TABS = [["courses", "Courses"], ["plan", "Plan"], ["tasks", "Tasks"], ["mocks", "Mock interviews"]];
+		let tab = "courses";
+		const tabBox = el("div", undefined, container, "cp-tabs");
+		const panes = Object.fromEntries(TABS.map(([id]) => [id, el("div", undefined, container, "cp-pane")]));
+		const tabOptions = (openTasks) => TABS.map(([value, label]) => ({ value, label: value === "tasks" && openTasks ? `${label} (${openTasks})` : label }));
+		const tabs = ctx.ui.mountSegmentedControl(tabBox, { label: "Section", value: tab, options: tabOptions(0), onChange: (v) => showTab(v) }, { signal });
+		const showTab = (id) => { tab = id; tabs.update({ value: id }); for (const [k, p] of Object.entries(panes)) p.hidden = k !== id; };
+		showTab(tab);
+
+		// Everything the panes render from; replaced as a whole by refreshAll.
+		let state = { data: { courses: [] }, jobs: [], lessonSessions: [], planners: [], taskGroups: [], mocks: [] };
+		const lastJob = (courseId) => [...state.jobs].reverse().find((j) => j.courseId === courseId);
+		const BADGE = { success: "var(--lh-success)", warning: "var(--lh-warning)", error: "var(--lh-error)" };
+		const jobBadge = (parent, job, sig) => {
+			if (job) badge(parent, `${job.kind} ${job.status}`, job.status === "running" ? BADGE.warning : job.status === "failed" ? BADGE.error : undefined, sig);
+		};
+		const when = (iso) => (iso ? new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "");
+		// Continue reopens the course's own planning session; New session starts over
+		// from the resume prompt (the old one is gone or drifted).
+		const RESUME = {
+			research: (id) => `Resume planning course ${id}. Research is running or done; if research/report.md exists, continue to Grill.`,
+			grill: (id) => `Resume planning course ${id}. Research is done; continue to Grill.`,
+			confirm: (id) => `Resume planning course ${id}. The plan is written; continue to Confirm.`,
+		};
+		const planningButtons = (parent, c, sig) => {
+			const resume = RESUME[c.stage]?.(c.id);
+			if (!resume) return;
+			const researching = lastJob(c.id)?.status === "running";
+			const live = state.planners.filter((p) => p.courseId === c.id && p.exists).at(-1);
+			const actions = el("span", undefined, parent, "cp-actions");
+			if (live) hostButton(actions, researching ? "Research still running…" : "Continue", async () => ctx.app.openSession(live.chatId), sig, { disabled: researching });
+			hostButton(actions, "New session",
+				() => openNewSession(`Plan: ${c.title} (continue)`, "bindPlanner", { request: resume, courseId: c.id }, c.id), sig,
+				{ variant: live ? "ghost" : "default", disabled: researching });
+		};
+
+		// ---- courses tab: grouped list + detail pane ----
+		panes.courses.classList.add("cp-split");
+		const courseList = el("div", undefined, panes.courses, "cp-list");
+		const detail = el("div", undefined, panes.courses, "cp-detail");
+		const GROUPS = ["In progress", "Active", "Planning", "Paused / Done"];
+		const groupOf = (c) => (["paused", "done"].includes(c.status) ? "Paused / Done" : c.stage !== "active" ? "Planning" : c.started ? "In progress" : "Active");
+		const ordered = () => GROUPS.flatMap((g) => state.data.courses.filter((c) => groupOf(c) === g));
+		let selected = null, focusLesson = null, listCtl = null, detailCtl = null, detailKey = "";
+		const renderList = () => {
+			listCtl?.abort(); listCtl = new AbortController();
+			const sig = listCtl.signal;
+			courseList.replaceChildren();
+			for (const g of GROUPS) {
+				const members = state.data.courses.filter((c) => groupOf(c) === g);
+				if (!members.length) continue;
+				el("div", g, courseList, "cp-group");
+				for (const c of members) {
+					const row = el("div", undefined, courseList, "cp-course-row");
+					hostButton(row, c.title, () => selectCourse(c.id), sig, { variant: c.id === selected ? "secondary" : "ghost" });
+					badge(row, c.stage === "active" ? `${c.passed}/${c.total} passed` : c.stage, undefined, sig);
+					if (lastJob(c.id)?.status === "running") badge(row, "running", BADGE.warning, sig);
 				}
 			}
-			if (!data.courses.length && !data.error) el("p", "No courses yet.", list, "cp-muted");
-			renderTasks(tasksBox, await ctx.call("tasks"), sig, () => loadCourses());
-			mockRow.replaceChildren(); mocksBox.replaceChildren();
-			hostButton(mockRow, "Start a system design mock", () => openNewSession("Mock: system design", "bindInterview", {}, "interview-prep"), sig);
-			for (const m of await ctx.call("interviews")) el("div", `${m.date} · ${m.problem} · ${m.score}`, mocksBox, "cp-muted");
-			jobsLine.replaceChildren();
-			for (const j of jobs.filter((x) => x.status !== "succeeded").slice(-3)) {
-				const row = el("div", `${j.kind} · ${j.courseId} · ${j.status}`, jobsLine);
-				if (j.status === "failed" && j.tail) el("pre", j.tail.slice(-600), row, "cp-tail");
-			}
-			const running = jobs.some((j) => j.status === "running");
-			if (running && !pollTimer) pollTimer = setInterval(() => void loadCourses(), 15_000);
-			if (!running && pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-			void fileQueued();
-		});
-
-		// ---- lessons: start a seeded session, finish with a reference sheet ----
+			if (!state.data.courses.length && !state.data.error) el("p", "No courses yet. Plan one in the Plan tab.", courseList, "cp-muted");
+		};
+		const selectCourse = async (courseId, lessonId) => {
+			selected = courseId; focusLesson = lessonId ?? null;
+			if (lessonId) openState.set(`lesson:${courseId}:${lessonId}`, true);
+			renderList();
+			await renderDetail(true);
+		};
+		const lessonMarkdown = (l) => [
+			`**Goal:** ${l.goal || "—"}`, `**Prerequisites:** ${l.prerequisites || "—"}`,
+			`**Sources:**\n${l.sources.length ? l.sources.map((s) => `- ${s.replace(/^(\d+)\. /, "[$1] ")}`).join("\n") : "—"}`,
+			`**Check:** ${l.check || "—"}`, ...(l.planTask && l.planTask !== "none" ? [`**Plan task:** ${l.planTask}`] : []),
+		].join("\n\n");
 		// Every lesson gets buttons: Start (or Revisit once passed); with a linked
 		// session also Open, Mark taught, Mark passed and New session.
-		const lessonRows = (card, c, sessions, sig) => {
-			const rows = el("div", undefined, card, "cp-lessons");
-			for (const l of c.lessons) {
-				const row = el("div", undefined, rows, "cp-lesson");
-				el("span", `${l.id} — ${l.title}`, row);
-				el("span", ` · ${l.status}`, row, "cp-muted");
-				const linked = sessions.filter((s) => s.lesson === l.id).at(-1);
-				const actions = el("span", undefined, row, "cp-actions");
-				const start = async () => {
-					const { title } = await ctx.call("lessonTitle", { courseId: c.id, lessonId: l.id });
-					await openNewSession(title, "bindLesson", { courseId: c.id, lessonId: l.id }, c.id);
-				};
-				const isNext = c.next?.id === l.id;
-				if (linked) {
-					hostButton(actions, "Open", async () => ctx.app.openSession(linked.chatId), sig);
-					hostButton(actions, "Mark taught", () => finish(linked, false), sig, { variant: "outline" });
-					hostButton(actions, "Mark passed", () => finish(linked, true), sig, { variant: "outline" });
-					hostButton(actions, "New session", start, sig, { variant: "ghost" });
-				} else {
-					hostButton(actions, l.status.startsWith("passed") ? "Revisit" : `Start ${l.id}`, start, sig, { variant: isNext ? "default" : "outline" });
-				}
+		const lessonActions = (parent, c, l, sessions, sig) => {
+			const linked = sessions.filter((s) => s.lesson === l.id).at(-1);
+			const actions = el("span", undefined, parent, "cp-actions");
+			const start = async () => {
+				const { title } = await ctx.call("lessonTitle", { courseId: c.id, lessonId: l.id });
+				await openNewSession(title, "bindLesson", { courseId: c.id, lessonId: l.id }, c.id);
+			};
+			if (linked) {
+				hostButton(actions, "Open", async () => ctx.app.openSession(linked.chatId), sig);
+				hostButton(actions, "Mark taught", () => finish(linked, false), sig, { variant: "outline" });
+				hostButton(actions, "Mark passed", () => finish(linked, true), sig, { variant: "outline" });
+				hostButton(actions, "New session", start, sig, { variant: "ghost" });
+			} else {
+				hostButton(actions, l.status.startsWith("passed") ? "Revisit" : `Start ${l.id}`, start, sig, { variant: c.next?.id === l.id ? "default" : "outline" });
 			}
 		};
 		const finish = async (linked, passed) => {
 			status.textContent = `Writing the ${linked.lesson} reference sheet…`;
 			const r = await ctx.call("finishLesson", { chatId: linked.chatId, passed });
 			status.textContent = `${linked.lesson}: ${r.status} · ${r.sheet}`;
-			await loadCourses();
+			await refreshAll();
+		};
+		// Re-render only when something the pane shows changed (or on a new selection),
+		// so the 15 s poll during a job doesn't collapse or reload open sections.
+		const renderDetail = async (force = false) => {
+			const c = state.data.courses.find((x) => x.id === selected);
+			const sessions = state.lessonSessions.filter((s) => s.course === selected && s.exists);
+			const planners = state.planners.filter((p) => p.courseId === selected && p.exists);
+			const key = JSON.stringify([c, lastJob(selected), sessions, planners]);
+			if (!force && key === detailKey) return;
+			detailKey = key;
+			detailCtl?.abort(); detailCtl = new AbortController();
+			const sig = detailCtl.signal;
+			if (!c) { detail.replaceChildren(); return; }
+			const d = await ctx.call("courseDetail", { courseId: c.id });
+			if (sig.aborted || !alive) return;
+			detail.replaceChildren();
+			el("h2", d.title, detail);
+			const meta = el("div", undefined, detail, "cp-row");
+			el("span", [d.kind, d.status, d.project && [d.project.repo, d.project.tasks.length ? `tasks ${d.project.tasks.join(", ")}` : ""].filter(Boolean).join(" · ")].filter(Boolean).join(" · "), meta, "cp-muted");
+			if (d.mission) el("p", d.mission, detail, "cp-mission");
+			if (c.stage !== "active") {
+				const row = el("div", undefined, detail, "cp-row");
+				badge(row, `planning: ${c.stage}`, undefined, sig);
+				jobBadge(row, lastJob(c.id), sig);
+				planningButtons(row, c, sig);
+			} else {
+				el("div", c.next ? `Next: ${c.next.id} — ${c.next.title}` : "All lessons passed", detail, "cp-muted");
+				const list = el("div", undefined, detail, "cp-lessons");
+				for (const l of d.lessons) {
+					const card = el("div", undefined, list, "cp-lesson-card");
+					const row = el("div", undefined, card, "cp-lesson");
+					el("span", `${l.id} — ${l.title}`, row, "cp-lesson-title");
+					badge(row, l.status || "todo", l.status.startsWith("passed") ? BADGE.success : undefined, sig);
+					lessonActions(row, c, l, sessions, sig);
+					disclosure(card, "Details", (inner, s) => {
+						markdownBox(inner, lessonMarkdown(l), s);
+						if (l.sheet) fileSection(inner, "Reference sheet", c.id, `lessons/${l.sheet}`, s);
+					}, sig, `lesson:${c.id}:${l.id}`, l.id === (focusLesson ?? c.next?.id));
+				}
+			}
+			const files = el("div", undefined, detail, "cp-files");
+			if (d.files.brief) fileSection(files, "Brief", c.id, "brief.md", sig);
+			if (d.files.report) fileSection(files, "Research report", c.id, "research/report.md", sig);
+			if (c.stage !== "active") return;
+			for (const f of d.files.proposals) fileSection(files, `Proposals · ${f.replace(/\.md$/, "")}`, c.id, `proposals/${f}`, sig);
+			const all = [...sessions.map((s) => ({ label: `${s.lesson} lesson`, ...s })), ...planners.map((p) => ({ label: "Planning", ...p }))]
+				.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+			if (all.length) disclosure(files, `Sessions (${all.length})`, (inner, s) => {
+				for (const x of all) {
+					const row = el("div", undefined, inner, "cp-row");
+					el("span", `${x.label} · ${when(x.at)}`, row);
+					hostButton(row, "Open", async () => ctx.app.openSession(x.chatId), s, { variant: "outline" });
+				}
+			}, sig, `sessions:${c.id}`);
 		};
 
-		const offN = ctx.onNotification((ev) => {
-			if (ev.topic === "courses-changed" || ev.topic === "jobs-changed") void loadCourses();
+		// ---- plan tab ----
+		// Planning runs in a native session, so its questions use the session's own cards.
+		el("h2", "New course", panes.plan);
+		const sessionRow = el("div", undefined, panes.plan, "cp-row");
+		let request = "";
+		const reqInput = ctx.ui.mountInput(el("div", undefined, sessionRow, "cp-grow"), { label: "Topic or plan.md path", value: "", placeholder: "LLM fundamentals   or   /home/.../plan.md --tasks 16,17",
+			onChange: (v) => { request = v; reqInput.update({ value: v }); startBtn.update({ disabled: !v.trim() }); } }, { signal });
+		const startBtn = ctx.ui.mountButton(el("div", undefined, sessionRow), { label: "Start planning session", disabled: true, onClick: guarded(async () => {
+			const topic = request.trim();
+			startBtn.update({ disabled: true });
+			await openNewSession(`Plan: ${topic}`, "bindPlanner", { request: topic.startsWith("plan ") ? topic : `plan ${topic}` });
+		}) }, { signal });
+		el("p", "Opens a normal session in planning mode. Send any first message (e.g. \"start\") to begin. Research and the lesson plan run in the background with the signed-in Claude Code; when the job finishes, Continue reopens the same session.", panes.plan, "cp-muted");
+		const planLists = el("div", undefined, panes.plan, "cp-plan-lists");
+		const renderPlan = (sig) => {
+			planLists.replaceChildren();
+			const section = (title, items, empty, row) => {
+				el("h2", title, planLists);
+				if (!items.length) { el("p", empty, planLists, "cp-muted"); return; }
+				const box = el("div", undefined, planLists, "cp-lessons");
+				for (const x of items) row(el("div", undefined, box, "cp-lesson-card"), x);
+			};
+			section("Being planned", state.data.courses.filter((c) => c.stage !== "active"), "Nothing being planned.", (card, c) => {
+				const row = el("div", undefined, card, "cp-lesson");
+				el("strong", c.title, row);
+				badge(row, c.stage, undefined, sig);
+				const job = lastJob(c.id);
+				jobBadge(row, job, sig);
+				planningButtons(row, c, sig);
+				if (job?.status === "failed" && job.tail) disclosure(card, "Log", (inner) => { el("pre", job.tail.slice(-600), inner, "cp-tail"); }, sig, `log:${job.id}`);
+			});
+			section("Not yet a course", state.planners.filter((p) => p.courseId === null && p.exists), "No planning sessions waiting for a brief.", (card, p) => {
+				const row = el("div", undefined, card, "cp-lesson");
+				el("span", `Plan: ${p.request.replace(/^plan /, "").slice(0, 80)} · framing`, row);
+				el("span", when(p.at), row, "cp-muted");
+				hostButton(el("span", undefined, row, "cp-actions"), "Open", async () => ctx.app.openSession(p.chatId), sig);
+			});
+			const planned = new Map();
+			for (const p of state.planners) if (p.courseId && (!planned.has(p.courseId) || p.at > planned.get(p.courseId).at)) planned.set(p.courseId, p);
+			const activated = state.data.courses.filter((c) => c.stage === "active" && planned.has(c.id))
+				.sort((a, b) => String(planned.get(b.id).at).localeCompare(String(planned.get(a.id).at))).slice(0, 5);
+			section("Recently activated", activated, "No course planned here has been activated yet.", (card, c) => {
+				const row = el("div", undefined, card, "cp-lesson");
+				el("strong", c.title, row);
+				const actions = el("span", undefined, row, "cp-actions");
+				const p = planned.get(c.id);
+				if (p.exists) hostButton(actions, "Open plan session", async () => ctx.app.openSession(p.chatId), sig, { variant: "outline" });
+				hostButton(actions, "View course", async () => { showTab("courses"); await selectCourse(c.id); }, sig);
+			});
+		};
+
+		// ---- tasks tab ----
+		const tasksBox = el("div", undefined, panes.tasks, "cp-tasks");
+
+		// ---- mocks tab ----
+		el("p", "System design, scored against the senior IC bar, untimed. A fresh problem each time; the debrief records a scorecard and one drill in learning/interview-prep.", panes.mocks, "cp-muted");
+		hostButton(el("div", undefined, panes.mocks, "cp-row"), "Start a system design mock", () => openNewSession("Mock: system design", "bindInterview", {}, "interview-prep"), signal);
+		const mocksBox = el("div", undefined, panes.mocks, "cp-lessons");
+		const renderMocks = (sig) => {
+			mocksBox.replaceChildren();
+			if (!state.mocks.length) { el("p", "No mocks yet.", mocksBox, "cp-muted"); return; }
+			for (const m of state.mocks) {
+				const card = el("div", undefined, mocksBox, "cp-lesson-card");
+				const row = el("div", undefined, card, "cp-lesson");
+				el("span", `${m.date} · ${m.problem}`, row);
+				if (m.score) badge(row, m.score, undefined, sig);
+				if (m.exists) hostButton(el("span", undefined, row, "cp-actions"), "Open", async () => ctx.app.openSession(m.chatId), sig, { variant: "outline" });
+				if (m.scorecard) fileSection(card, "Scorecard", "interview-prep", `scorecards/${m.scorecard}`, sig);
+			}
+			fileSection(mocksBox, "Standing weaknesses", "interview-prep", "weaknesses.md", sig);
+		};
+
+		// ---- refresh ----
+		let paneCtl = null; // aborted on each re-render, disposing the panes' widgets
+		const refreshAll = guarded(async () => {
+			const [data, jobs, lessonSessions, planners, taskGroups, mocks] = await Promise.all(
+				["courses", "jobs", "lessonSessions", "plannerSessions", "tasks", "mocks"].map((op) => ctx.call(op)));
+			if (!alive) return;
+			state = { data, jobs, lessonSessions, planners, taskGroups, mocks };
+			rootLine.textContent = data.error ? `${data.error}: ${data.root}` : data.root;
+			if (!data.courses.some((c) => c.id === selected)) selected = ordered()[0]?.id ?? null;
+			paneCtl?.abort(); paneCtl = new AbortController();
+			const sig = paneCtl.signal;
+			renderList(); renderPlan(sig); renderMocks(sig);
+			renderTasks(tasksBox, taskGroups, sig, () => refreshAll());
+			tabs.update({ options: tabOptions(taskGroups.flatMap((g) => g.tasks).filter((t) => t.status === "open" && !t.pendingDone).length) });
+			const running = jobs.some((j) => j.status === "running");
+			if (running && !pollTimer) pollTimer = setInterval(() => void refreshAll(), 15_000);
+			if (!running && pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+			void fileQueued();
+			await renderDetail();
 		});
-		const offR = ctx.onResync(() => { void loadCourses(); });
-		void loadCourses();
+
+		const offN = ctx.onNotification((ev) => {
+			if (ev.topic === "courses-changed" || ev.topic === "jobs-changed") void refreshAll();
+		});
+		const offR = ctx.onResync(() => { void refreshAll(); });
+		void refreshAll();
+		// ---- cleanup ----
 		return () => {
 			alive = false;
 			if (pollTimer) clearInterval(pollTimer);

@@ -672,11 +672,6 @@ exports.activate = (ctx) => {
 		saveBindings();
 		return { ok: true };
 	});
-	ctx.handle("interviews", () => {
-		const w = path.join(INTERVIEW_DIR(), "weaknesses.md");
-		if (!fs.existsSync(w)) return [];
-		return [...fs.readFileSync(w, "utf8").matchAll(/^## (\S+) · system design · (.+)\n- \*\*Score:\*\* (.+)$/gm)].map((m) => ({ date: m[1], problem: m[2], score: m[3] })).slice(-5).reverse();
-	});
 	ctx.handle("lessonTitle", (v) => {
 		const x = input(v);
 		const dir = courseDir(x.courseId);
