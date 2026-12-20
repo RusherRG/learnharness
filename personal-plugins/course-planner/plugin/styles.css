@@ -1,19 +1,27 @@
-.course-planner { padding: 16px; max-width: 860px; }
-.course-planner .cp-muted { opacity: 0.7; font-size: 0.9em; }
-.course-planner .cp-error { color: #c0392b; }
-.course-planner .cp-courses { display: grid; gap: 8px; margin-bottom: 16px; }
-.course-planner .cp-card { border: 1px solid rgba(127,127,127,0.3); border-radius: 8px; padding: 10px 12px; }
-.course-planner .cp-card button { margin-top: 6px; }
-.course-planner .cp-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.course-planner .cp-transcript { max-height: 55vh; overflow: auto; display: grid; gap: 10px; margin: 8px 0; }
-.course-planner .cp-turn { display: grid; gap: 2px; }
-.course-planner .cp-who { font-size: 0.8em; font-weight: 600; opacity: 0.65; }
-.course-planner .cp-answered { opacity: 0.85; }
-.course-planner .cp-question { border-left: 3px solid rgba(127,127,127,0.5); padding: 6px 10px; margin: 8px 0; display: grid; gap: 6px; }
-.course-planner .cp-tail { white-space: pre-wrap; font-size: 0.8em; opacity: 0.8; }
-.course-planner .cp-lessons { display: grid; gap: 4px; margin-top: 8px; }
-.course-planner .cp-lesson { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 0.92em; }
+.course-planner { padding: 16px; display: grid; gap: 12px; align-content: start; }
+.course-planner h1, .course-planner h2 { margin: 0; }
+.course-planner h2 { font-size: 1.1em; margin-top: 4px; }
+.course-planner .cp-muted { color: var(--muted-foreground); font-size: 0.9em; margin: 0; }
+.course-planner .cp-muted:empty, .course-planner .cp-error:empty { display: none; }
+.course-planner .cp-error { color: var(--lh-error); margin: 0; }
+.course-planner .cp-pane[hidden] { display: none; }
+.course-planner .cp-pane { display: grid; gap: 12px; align-content: start; }
+.course-planner .cp-split { grid-template-columns: minmax(220px, 300px) 1fr; align-items: start; }
+.course-planner .cp-list { display: grid; gap: 4px; border-right: 1px solid var(--border); padding-right: 12px; }
+.course-planner .cp-group { font-size: 0.75em; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted-foreground); margin-top: 8px; }
+.course-planner .cp-course-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.course-planner .cp-row, .course-planner .cp-lesson { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.course-planner .cp-grow { flex: 1 1 320px; min-width: 0; }
 .course-planner .cp-actions { display: inline-flex; gap: 6px; margin-left: auto; }
-.course-planner .cp-actions button { margin-top: 0; }
-.course-planner .cp-tasks { display: grid; gap: 6px; margin-bottom: 16px; }
+.course-planner .cp-detail { display: grid; gap: 10px; min-width: 0; }
+.course-planner .cp-mission { margin: 0; }
+.course-planner .cp-lessons { display: grid; gap: 6px; }
+.course-planner .cp-lesson-card { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--card); display: grid; gap: 6px; }
+.course-planner .cp-lesson-title { font-weight: 500; }
+.course-planner .cp-files { display: grid; gap: 4px; }
+.course-planner .cp-md { min-width: 0; overflow-wrap: anywhere; }
+.course-planner .cp-who { font-size: 0.8em; font-weight: 600; color: var(--muted-foreground); }
+.course-planner .cp-tail { white-space: pre-wrap; font-size: 0.8em; color: var(--muted-foreground); margin: 0; }
+.course-planner .cp-tasks { display: grid; gap: 6px; }
 .course-planner .cp-pending-done { opacity: 0.55; }
+.course-planner .cp-plan-lists { display: grid; gap: 8px; }
